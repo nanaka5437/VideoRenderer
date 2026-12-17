@@ -1,4 +1,4 @@
-"""Prepare and score the two D3D11 implementations using four held-out TS files."""
+"""Prepare and score the D3D11 implementations using four held-out TS files."""
 from pathlib import Path
 import sys
 import numpy as np
@@ -45,7 +45,7 @@ def native(out):
     return np.mean(gaps), np.abs(np.diff(out.astype(np.float32),axis=1)).mean()
 
 
-def score(w,h):
+def score(w,h,adaptive=False):
     import torch
     torch.backends.cudnn.allow_tf32=False
     t=torch.arange(-5,6,dtype=torch.float32,device="cuda")
@@ -65,9 +65,11 @@ def score(w,h):
 
     from scipy.ndimage import maximum_filter,minimum_filter
     refs=np.fromfile(f"b{w}.ref",dtype=np.uint8).reshape(4,2*h,2*w)
-    with open(f"b{w}.sr","rb") as f:
-        def pair():
-            return np.fromfile(f,dtype=np.uint8,count=8*w*h).reshape(2,2*h,2*w)
+    count=3 if adaptive else 2
+    ext="adaptive" if adaptive else "sr"
+    with open(f"b{w}.{ext}","rb") as f:
+        def outputs():
+            return np.fromfile(f,dtype=np.uint8,count=count*4*w*h).reshape(count,2*h,2*w)
         # Near high contrast borders, select locally flat pixels outside the edge.
         masks=[]
         for r in refs:
@@ -77,17 +79,23 @@ def score(w,h):
             values=[]
             for r,mask in zip(refs,masks):
                 line=[]
-                for im in pair():
+                for im in outputs():
                     err=np.abs(im.astype(np.float32)-r)
                     boundary=0.5*(err[:,::16].mean()+err[::16].mean())
                     line.append([*metrics(r,im),boundary,err[mask].mean()])
                 values.append(line)
+            if adaptive:
+                msg = f"{w}x{h} {name}"
+                for label,avg in zip(("Lite","Broadcast","Adaptive"),np.mean(values,axis=0)):
+                    msg += " %s %.3f %.5f %.3f %.3f" % (label,*avg)
+                print(msg,flush=True)
+                continue
             a,b=np.mean(values,axis=0)
             wins=sum(t[1][0]>t[0][0] for t in values)
             print(f"{w}x{h} {name} Lite %.3f %.5f %.3f %.3f Broadcast %.3f %.5f %.3f %.3f wins %d" %
                   (*a,*b,wins),flush=True)
         if w==1440:
-            stats=np.array([[native(im) for im in pair()] for _ in range(28)])
+            stats=np.array([[native(im) for im in outputs()] for _ in range(28)])
             print("native grid_excess Xgradient",stats.mean(axis=0).tolist())
         assert not f.read(1)
 
@@ -95,8 +103,8 @@ def score(w,h):
 if __name__=="__main__":
     if sys.argv[1]=="prepare" and len(sys.argv)==6:
         prepare(sys.argv[2:])
-    elif sys.argv[1]=="score":
+    elif sys.argv[1] in ("score","adaptive"):
         for w,h in SIZES:
-            score(w,h)
+            score(w,h,sys.argv[1]=="adaptive")
     else:
-        raise SystemExit("prepare test1.ts ... test4.ts | score")
+        raise SystemExit("prepare test1.ts ... test4.ts | score | adaptive")

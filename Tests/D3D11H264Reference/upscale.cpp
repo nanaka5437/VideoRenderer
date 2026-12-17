@@ -1,6 +1,9 @@
 #include "H264Probe.h"
 #include "weights.h"
 #include "broadcast.h"
+#include "adaptive.h"
+#include <cmath>
+static_assert(std::size(adaptiveWeights) == 1012);
 static_assert(std::size(broadcastWeights) == 2492);
 #include <fstream>
 static_assert(std::size(weights) == 672);
@@ -124,6 +127,53 @@ RWTexture2D<unorm float2> uvOut:register(u1);
 #define BIAS3 (W3+4*BCOUNT)
 cbuffer Model : register(b0) {float4 params[BIAS3/4+1];}
 float coeff(uint i) {return params[i/4][i%4];}
+#ifdef ADAPTIVE
+cbuffer Correction : register(b1) {float4 extra[253];}
+float aw(int i){return extra[i/4][i%4];}
+float4 adjust(float patch[25], int x, int y) {
+    float p[29];
+    [unroll] for(int i=0;i<25;i++)p[i]=patch[i];
+    float4 delta;
+    float noise=0, gx=0, gy=0, bend=0;
+    [unroll] for(int r=0;r<4;r++)
+        [unroll] for(int c=0;c<4;c++){
+            int i=5*r+c;
+            noise+=abs(p[i]-p[i+1]-p[i+5]+p[i+6]);
+        }
+    [unroll] for(int j=0;j<5;j++){
+        gx+=p[5*j+4]-p[5*j];
+        gy+=p[20+j]-p[j];
+        [unroll] for(int t=0;t<3;t++){
+            int u=5*j+t,v=5*t+j;
+            bend+=abs(p[u]-2*p[u+1]+p[u+2])+abs(p[v]-2*p[v+5]+p[v+10]);
+        }
+    }
+    p[25]=noise/16;
+    p[26]=(abs(gx)+abs(gy))/20;
+    p[27]=bend/15;
+    p[28]=(((x+1)&7)<2 || ((y+1)&7)<2)?1.0f:0.0f;
+    float z=aw(1008);
+    [unroll] for(int g=0;g<4;g++)z+=aw(1004+g)*p[25+g];
+    float gain=1/(1+exp(-z));
+    float h1[20],h2[16];
+    [unroll] for(int a=0;a<20;a++){
+        float acc=aw(580+a);
+        [unroll] for(int k=0;k<29;k++)acc+=aw(29*a+k)*p[k];
+        h1[a]=max(0.0f,acc);
+    }
+    [unroll] for(int b=0;b<16;b++){
+        float acc=aw(920+b);
+        [unroll] for(int k=0;k<20;k++)acc+=aw(600+20*b+k)*h1[k];
+        h2[b]=max(0.0f,acc);
+    }
+    [unroll] for(int n=0;n<4;n++){
+        float acc=aw(1000+n);
+        [unroll] for(int k=0;k<16;k++)acc+=aw(936+16*n+k)*h2[k];
+        delta[n]=gain*acc;
+    }
+    return delta;
+}
+#endif
 float4 predict(int2 pos,int2 size) {
     float center=round(src[pos]*255.0);
     float patch[PATCH];
@@ -146,6 +196,9 @@ float4 predict(int2 pos,int2 size) {
     float4 residual=params[BIAS3/4];
     [unroll] for(int n=0;n<4;n++)
         [unroll] for(int r=0;r<BCOUNT;r++)residual[n]+=coeff(W3+n*BCOUNT+r)*b[r];
+#ifdef ADAPTIVE
+    residual+=adjust(patch,pos.x,pos.y);
+#endif
     return saturate((center+32.0*residual)/255.0);
 }
 #endif
@@ -204,10 +257,71 @@ void main(uint3 id:SV_DispatchThreadID, uint3 tid:SV_GroupThreadID, uint lane:SV
 }
 )";
 
+void adjust(const Bytes &data, int w, int h, int x, int y, float delta[4])
+{
+    auto aw = [](int i) { return adaptiveWeights[i]; };
+    float p[29];
+    for (int k = 0; k < 25; k++)
+    {
+        int q = std::clamp(y + k / 5 - 2, 0, h - 1) * w + std::clamp(x + k % 5 - 2, 0, w - 1);
+        p[k] = (float(data[q]) - data[y * w + x]) / 32;
+    }
+    float noise = 0, gx = 0, gy = 0, bend = 0;
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++)
+        {
+            int i = 5 * r + c;
+            noise += std::abs(p[i] - p[i + 1] - p[i + 5] + p[i + 6]);
+        }
+    for (int j = 0; j < 5; j++)
+    {
+        gx += p[5 * j + 4] - p[5 * j];
+        gy += p[20 + j] - p[j];
+        for (int t = 0; t < 3; t++)
+        {
+            int u = 5 * j + t, v = 5 * t + j;
+            bend += std::abs(p[u] - 2 * p[u + 1] + p[u + 2]) + std::abs(p[v] - 2 * p[v + 5] + p[v + 10]);
+        }
+    }
+    p[25] = noise / 16;
+    p[26] = (std::abs(gx) + std::abs(gy)) / 20;
+    p[27] = bend / 15;
+    p[28] = (((x + 1) & 7) < 2 || ((y + 1) & 7) < 2) ? 1.0f : 0.0f;
+    float z = aw(1008);
+    for (int g = 0; g < 4; g++)
+        z += aw(1004 + g) * p[25 + g];
+    float gain = 1 / (1 + std::exp(-z));
+    float h1[20], h2[16];
+    for (int a = 0; a < 20; a++)
+    {
+        float acc = aw(580 + a);
+        for (int k = 0; k < 29; k++)
+            acc += aw(29 * a + k) * p[k];
+        h1[a] = std::max(0.0f, acc);
+    }
+    for (int b = 0; b < 16; b++)
+    {
+        float acc = aw(920 + b);
+        for (int k = 0; k < 20; k++)
+            acc += aw(600 + 20 * b + k) * h1[k];
+        h2[b] = std::max(0.0f, acc);
+    }
+    for (int n = 0; n < 4; n++)
+    {
+        float acc = aw(1000 + n);
+        for (int k = 0; k < 16; k++)
+            acc += aw(936 + 16 * n + k) * h2[k];
+        delta[n] = gain * acc;
+    }
+}
 // Compare the four GPU phases with scalar FP32 inference on a grid including edges.
 template <int K, int A, int B>
-void reference(const Bytes &data, int w, int h, int x, int y, int *result, const float *coeffs)
+void reference(const Bytes &data, int w, int h, int x, int y, int *result, const float *coeffs,
+               bool adaptive = false)
 {
+    float delta[4]{};
+    if (adaptive)
+        adjust(data, w, h, x, y, delta);
     constexpr int bias1 = K * K * A, w2 = bias1 + A, bias2 = w2 + A * B, w3 = bias2 + B, bias3 = w3 + 4 * B;
     float a[A]{}, b[B]{};
     float center = data[w * y + x];
@@ -233,29 +347,38 @@ void reference(const Bytes &data, int w, int h, int x, int y, int *result, const
         float sum = coeffs[bias3 + i];
         for (int k = 0; k < B; k++)
             sum += coeffs[w3 + i * B + k] * b[k];
-        result[i] = std::clamp(int(center + 32 * sum + 0.5f), 0, 255);
+        result[i] = std::clamp(int(center + 32 * (sum + delta[i]) + 0.5f), 0, 255);
     }
 }
 
-bool run(UINT w, UINT height, bool compare, bool reverse, bool cnn, bool quality, bool broadcast)
+bool run(UINT w, UINT height, bool compare, bool reverse, bool cnn, bool quality, bool broadcast,
+         bool adaptive)
 {
     const UINT h = (height + 15) & ~15u;
     H264Probe gpu(w, h, 5);
     auto &dev = gpu.dev;
     auto &ctx = gpu.ctx;
-    ComPtr<ID3D11ComputeShader> cs[4];
-    for (int mode = 0; mode <= (broadcast ? 3 : cnn ? 2 : compare ? 1 : 0); mode++)
+    ComPtr<ID3D11ComputeShader> cs[5];
+    for (int mode = 0; mode <= (adaptive ? 4 : broadcast ? 3 : cnn ? 2 : compare ? 1 : 0); mode++)
     {
         D3D_SHADER_MACRO defs[] = {{mode >= 2 ? "CNN" : "SIX_TAP", "1"},
-                                   {mode == 3 ? "BROADCAST" : nullptr, "1"},
+                                   {mode == 3   ? "BROADCAST"
+                                    : mode == 4 ? "ADAPTIVE"
+                                                : nullptr,
+                                    "1"},
                                    {nullptr, nullptr}};
-        ComPtr<ID3DBlob> code, err;
-        HRESULT hr = D3DCompile(shader, sizeof(shader) - 1, nullptr, mode ? defs : nullptr, nullptr, "main",
-                                "cs_5_0", 0, 0, &code, &err);
-        if (err)
-            puts((char *)err->GetBufferPointer());
-        CHECK(hr);
-
+        // Bytecode is independent of the texture dimensions and device.
+        static ComPtr<ID3DBlob> bytecode[5];
+        auto &code = bytecode[mode];
+        if (!code)
+        {
+            ComPtr<ID3DBlob> err;
+            HRESULT hr = D3DCompile(shader, sizeof(shader) - 1, nullptr, mode ? defs : nullptr, nullptr,
+                                    "main", "cs_5_0", 0, 0, &code, &err);
+            if (err)
+                puts((char *)err->GetBufferPointer());
+            CHECK(hr);
+        }
         CHECK(dev->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &cs[mode]));
     }
     ComPtr<ID3D11Texture2D> inputs[2], planes[3], output[2], staging[2];
@@ -326,6 +449,14 @@ bool run(UINT w, UINT height, bool compare, bool reverse, bool cnn, bool quality
         init.pSysMem = broadcastWeights;
         CHECK(dev->CreateBuffer(&bd, &init, &tv));
     }
+    ComPtr<ID3D11Buffer> correction;
+    if (adaptive)
+    {
+        bd.ByteWidth = sizeof(adaptiveWeights);
+        init.pSysMem = adaptiveWeights;
+        CHECK(dev->CreateBuffer(&bd, &init, &correction));
+        ctx->CSSetConstantBuffers(1, 1, correction.GetAddressOf());
+    }
     auto frame = [&](UINT index) {
         ctx->CSSetConstantBuffers(0, 1, mode == 3 ? tv.GetAddressOf() : model.GetAddressOf());
         if (!mode)
@@ -379,7 +510,7 @@ bool run(UINT w, UINT height, bool compare, bool reverse, bool cnn, bool quality
                             if (mode == 3)
                                 reference<7, 32, 24>(data, w, height, x, y, pred, broadcastWeights);
                             else
-                                reference<5, 16, 12>(data, w, height, x, y, pred, weights);
+                                reference<5, 16, 12>(data, w, height, x, y, pred, weights, mode == 4);
                             for (int i = 0; i < 4; i++)
                                 check(i, 2 * x + i % 2, 2 * y + i / 2, pred[i]);
                         }
@@ -427,7 +558,7 @@ bool run(UINT w, UINT height, bool compare, bool reverse, bool cnn, bool quality
     {
         std::string stem = (broadcast ? "b" : "q") + std::to_string(w);
         std::ifstream fi(stem + ".lr", std::ios::binary);
-        std::ofstream fo(stem + ".sr", std::ios::binary);
+        std::ofstream fo(stem + (adaptive ? ".adaptive" : ".sr"), std::ios::binary);
         for (int example = 0; example < (broadcast ? (w == 1440 ? 44 : 16) : 8); example++)
         {
             auto &data = images[0];
@@ -437,7 +568,7 @@ bool run(UINT w, UINT height, bool compare, bool reverse, bool cnn, bool quality
             for (UINT y = height; y < h; ++y)
                 memcpy(data.data() + w * y, data.data() + w * (height - 1), w);
             ctx->UpdateSubresource(inputs[0].Get(), 0, nullptr, data.data(), w, 0);
-            for (int m : {1, 2})
+            for (int m = 1; m <= (adaptive ? 3 : 2); ++m)
             {
                 mode = m + int(broadcast);
                 frame(0);
@@ -453,12 +584,18 @@ bool run(UINT w, UINT height, bool compare, bool reverse, bool cnn, bool quality
         }
         return true;
     }
-    for (int pass = 0; pass <= (compare ? 1 : 0); ++pass)
+    for (int pass = 0; pass <= (adaptive ? 2 : compare ? 1 : 0); ++pass)
     {
         mode = compare ? ((pass == (reverse ? 1 : 0)) ? 1 : (cnn ? 2 : 0)) : 0;
-        if (broadcast)
+        if (adaptive)
+            mode = reverse ? 4 - pass : 2 + pass;
+        else if (broadcast)
             ++mode;
-        printf("%s\n", mode == 3 ? "Broadcast" : mode == 1 ? "CS" : mode == 2 ? "CNN" : "NVDEC");
+        printf("%s\n", mode == 4   ? "Adaptive"
+                       : mode == 3 ? "Broadcast"
+                       : mode == 1 ? "CS"
+                       : mode == 2 ? "CNN"
+                                   : "NVDEC");
         frame(0);
         if (!verify(0))
             return false;
@@ -516,12 +653,15 @@ int main(int argc, char **argv)
 try
 {
     const std::string option = argc == 2 ? argv[1] : "";
-    bool broadcast =
-        option == "--broadcast" || option == "--broadcast-reverse" || option == "--broadcast-quality";
-    bool quality = option == "--broadcast-quality" || argc == 2 && !strcmp(argv[1], "--quality");
+    bool adaptive =
+        option == "--adaptive" || option == "--adaptive-reverse" || option == "--adaptive-quality";
+    bool broadcast = adaptive || option == "--broadcast" || option == "--broadcast-reverse" ||
+                     option == "--broadcast-quality";
+    bool quality = option == "--adaptive-quality" || option == "--broadcast-quality" ||
+                   argc == 2 && !strcmp(argv[1], "--quality");
     bool cnn = broadcast || quality ||
                (argc == 2 && (!strcmp(argv[1], "--cnn") || !strcmp(argv[1], "--cnn-reverse")));
-    bool reverse = option == "--broadcast-reverse" ||
+    bool reverse = option == "--adaptive-reverse" || option == "--broadcast-reverse" ||
                    (cnn && !quality && !strcmp(argv[1], "--cnn-reverse")) ||
                    argc == 2 && !strcmp(argv[1], "--reverse");
     bool compare = cnn || reverse || (argc == 2 && !strcmp(argv[1], "--compare"));
@@ -542,7 +682,7 @@ try
     bool ok = true;
     const UINT sizes[][2] = {{720, 480}, {960, 540}, {1280, 720}, {1440, 1080}, {1920, 1080}, {2560, 1440}};
     for (auto &size : sizes)
-        ok &= run(size[0], size[1], compare, reverse, cnn, quality, broadcast);
+        ok &= run(size[0], size[1], compare, reverse, cnn, quality, broadcast, adaptive);
     puts(ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }

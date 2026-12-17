@@ -45,7 +45,7 @@ def low(hr,sigma,sharp):
     return np.clip(np.rint(x),16,235).astype(np.uint8)
 
 
-def dataset(paths):
+def dataset(paths, include_clean=False):
     rng=np.random.default_rng(751)
     blocks=[]
     for i,path in enumerate(paths):
@@ -58,6 +58,10 @@ def dataset(paths):
                 x=rng.integers(0,a.shape[2]-896)
                 crops.append(a[:,y:y+512,x:x+896])
             hr=max(crops,key=lambda v: np.abs(np.diff(v[3].astype(float))).mean())
+            if include_clean:
+                clean=low(hr,0.85,0)
+                for n in (0,2,3,5):
+                    blocks.append(np.stack([clean[n]]+[hr[n,y::2,x::2] for y in range(2) for x in range(2)],-1))
             for k,(sigma,sharp) in enumerate([(0.5,0.35),(0.7,0),(0.9,0),(1.15,-0.1)]):
                 lr=low(hr,sigma,sharp)
                 q=(3,5,8,13,20)[(i+j+k)%5]

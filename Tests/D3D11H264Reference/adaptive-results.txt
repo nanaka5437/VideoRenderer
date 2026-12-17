@@ -1,0 +1,367 @@
+RTX A4000 --adaptive-quality, --adaptive, --adaptive-reverse
+NVIDIA RTX A4000 720x480 NV12
+NVIDIA RTX A4000 960x544 NV12
+NVIDIA RTX A4000 1280x720 NV12
+NVIDIA RTX A4000 1440x1088 NV12
+NVIDIA RTX A4000 1920x1088 NV12
+NVIDIA RTX A4000 2560x1440 NV12
+PASS
+NVIDIA RTX A4000 720x480 NV12
+CNN
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+720x480 mean 0.264 ms p50 0.208 p95 0.611 max 2.105 fps 3788.07 over16.67=0
+paced 59.98 fps 3D=1.063 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Broadcast
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+720x480 mean 0.813 ms p50 0.651 p95 1.427 max 10.149 fps 1229.88 over16.67=0
+paced 59.97 fps 3D=6.143 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Adaptive
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+720x480 mean 0.407 ms p50 0.320 p95 0.798 max 1.591 fps 2454.50 over16.67=0
+paced 59.98 fps 3D=2.256 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 960x544 NV12
+CNN
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+960x540 mean 0.174 ms p50 0.152 p95 0.190 max 1.240 fps 5753.32 over16.67=0
+paced 59.97 fps 3D=0.912 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Broadcast
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+960x540 mean 1.138 ms p50 0.954 p95 1.841 max 3.569 fps 878.73 over16.67=0
+paced 59.99 fps 3D=7.632 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Adaptive
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+960x540 mean 0.535 ms p50 0.447 p95 0.929 max 1.864 fps 1869.20 over16.67=0
+paced 59.95 fps 3D=4.681 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 1280x720 NV12
+CNN
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1280x720 mean 0.262 ms p50 0.233 p95 0.462 max 1.762 fps 3813.37 over16.67=0
+paced 59.99 fps 3D=2.023 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Broadcast
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1280x720 mean 1.875 ms p50 1.679 p95 2.527 max 9.494 fps 533.44 over16.67=0
+paced 59.98 fps 3D=13.205 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Adaptive
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1280x720 mean 0.888 ms p50 0.781 p95 1.425 max 2.153 fps 1126.15 over16.67=0
+paced 59.98 fps 3D=7.461 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 1440x1088 NV12
+CNN
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1440x1080 mean 0.387 ms p50 0.349 p95 0.635 max 1.389 fps 2581.78 over16.67=0
+paced 59.98 fps 3D=3.125 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Broadcast
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1440x1080 mean 3.058 ms p50 2.879 p95 3.783 max 4.619 fps 326.98 over16.67=0
+paced 59.99 fps 3D=20.839 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Adaptive
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1440x1080 mean 1.526 ms p50 1.385 p95 2.128 max 3.854 fps 655.14 over16.67=0
+paced 59.98 fps 3D=10.667 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 1920x1088 NV12
+CNN
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1920x1080 mean 0.514 ms p50 0.468 p95 0.955 max 1.464 fps 1947.09 over16.67=0
+paced 59.98 fps 3D=3.819 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Broadcast
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1920x1080 mean 4.332 ms p50 4.092 p95 5.479 max 6.861 fps 230.82 over16.67=0
+paced 59.96 fps 3D=24.638 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Adaptive
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1920x1080 mean 2.088 ms p50 1.953 p95 2.702 max 3.575 fps 478.99 over16.67=0
+paced 59.97 fps 3D=13.405 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 2560x1440 NV12
+CNN
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+2560x1440 mean 0.887 ms p50 0.780 p95 1.480 max 2.736 fps 1126.86 over16.67=0
+paced 59.98 fps 3D=5.662 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Broadcast
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+2560x1440 mean 7.980 ms p50 7.960 p95 8.947 max 9.879 fps 125.32 over16.67=0
+paced 59.97 fps 3D=44.791 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Adaptive
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+2560x1440 mean 4.189 ms p50 4.029 p95 4.966 max 5.673 fps 238.74 over16.67=0
+paced 59.99 fps 3D=31.352 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+PASS
+NVIDIA RTX A4000 720x480 NV12
+Adaptive
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+720x480 mean 0.465 ms p50 0.365 p95 0.982 max 2.239 fps 2152.74 over16.67=0
+paced 59.98 fps 3D=2.456 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Broadcast
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+720x480 mean 0.824 ms p50 0.675 p95 1.582 max 4.120 fps 1214.14 over16.67=0
+paced 59.97 fps 3D=5.346 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+CNN
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+720x480 mean 0.210 ms p50 0.170 p95 0.550 max 2.395 fps 4771.62 over16.67=0
+paced 59.97 fps 3D=0.788 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 960x544 NV12
+Adaptive
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+960x540 mean 0.536 ms p50 0.483 p95 0.949 max 1.820 fps 1865.46 over16.67=0
+paced 59.98 fps 3D=3.358 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Broadcast
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+960x540 mean 1.202 ms p50 0.983 p95 2.099 max 7.661 fps 831.87 over16.67=0
+paced 59.98 fps 3D=8.155 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+CNN
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+960x540 mean 0.203 ms p50 0.167 p95 0.445 max 1.238 fps 4936.03 over16.67=0
+paced 59.98 fps 3D=0.773 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 1280x720 NV12
+Adaptive
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1280x720 mean 0.903 ms p50 0.790 p95 1.535 max 2.363 fps 1107.81 over16.67=0
+paced 60.00 fps 3D=6.527 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Broadcast
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1280x720 mean 1.912 ms p50 1.712 p95 2.692 max 3.651 fps 522.92 over16.67=0
+paced 59.99 fps 3D=14.132 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+CNN
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1280x720 mean 0.387 ms p50 0.359 p95 0.856 max 1.932 fps 2580.77 over16.67=0
+paced 59.97 fps 3D=1.627 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 1440x1088 NV12
+Adaptive
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1440x1080 mean 1.557 ms p50 1.401 p95 2.327 max 3.761 fps 642.06 over16.67=0
+paced 59.98 fps 3D=11.034 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Broadcast
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1440x1080 mean 3.246 ms p50 3.011 p95 4.176 max 8.554 fps 308.07 over16.67=0
+paced 59.97 fps 3D=21.726 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+CNN
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1440x1080 mean 0.416 ms p50 0.366 p95 0.771 max 1.587 fps 2405.05 over16.67=0
+paced 59.97 fps 3D=2.439 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 1920x1088 NV12
+Adaptive
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1920x1080 mean 2.108 ms p50 1.937 p95 2.818 max 4.432 fps 474.31 over16.67=0
+paced 59.97 fps 3D=15.813 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Broadcast
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1920x1080 mean 4.414 ms p50 4.256 p95 5.537 max 6.628 fps 226.54 over16.67=0
+paced 59.99 fps 3D=26.696 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+CNN
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1920x1080 mean 0.540 ms p50 0.477 p95 1.056 max 1.655 fps 1851.74 over16.67=0
+paced 59.97 fps 3D=4.393 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 2560x1440 NV12
+Adaptive
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+2560x1440 mean 3.975 ms p50 3.816 p95 4.806 max 6.538 fps 251.59 over16.67=0
+paced 59.97 fps 3D=25.546 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+Broadcast
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+2560x1440 mean 7.997 ms p50 7.939 p95 8.857 max 9.904 fps 125.04 over16.67=0
+paced 59.99 fps 3D=43.489 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+CNN
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+2560x1440 mean 1.027 ms p50 0.897 p95 1.707 max 2.839 fps 973.46 over16.67=0
+paced 59.96 fps 3D=7.369 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+PASS
+
+Order summary (CNN = Lite)
+input,mode,mean_ms_first,mean_ms_reverse,mean_ms,3d_percent_first,3d_percent_reverse,3d_percent,over_16_67_per_1800
+720x480,CNN,0.264,0.21,0.237,1.063,0.788,0.925,0
+720x480,Broadcast,0.813,0.824,0.819,6.143,5.346,5.745,0
+720x480,Adaptive,0.407,0.465,0.436,2.256,2.456,2.356,0
+960x540,CNN,0.174,0.203,0.189,0.912,0.773,0.843,0
+960x540,Broadcast,1.138,1.202,1.170,7.632,8.155,7.893,0
+960x540,Adaptive,0.535,0.536,0.536,4.681,3.358,4.019,0
+1280x720,CNN,0.262,0.387,0.325,2.023,1.627,1.825,0
+1280x720,Broadcast,1.875,1.912,1.893,13.205,14.132,13.668,0
+1280x720,Adaptive,0.888,0.903,0.895,7.461,6.527,6.994,0
+1440x1080,CNN,0.387,0.416,0.401,3.125,2.439,2.782,0
+1440x1080,Broadcast,3.058,3.246,3.152,20.839,21.726,21.282,0
+1440x1080,Adaptive,1.526,1.557,1.542,10.667,11.034,10.851,0
+1920x1080,CNN,0.514,0.54,0.527,3.819,4.393,4.106,0
+1920x1080,Broadcast,4.332,4.414,4.373,24.638,26.696,25.667,0
+1920x1080,Adaptive,2.088,2.108,2.098,13.405,15.813,14.609,0
+2560x1440,CNN,0.887,1.027,0.957,5.662,7.369,6.515,0
+2560x1440,Broadcast,7.98,7.997,7.989,44.791,43.489,44.140,0
+2560x1440,Adaptive,4.189,3.975,4.082,31.352,25.546,28.449,0
+
+Baseline identity, changes vs Lite and quality metrics
+720 same
+960 same
+1280 same
+1440 same
+flat 1127389 0.3984667226662669
+busy 6133 3.952388716778086
+edge 208695 4.940746064831453
+1920 same
+2560 same
+720x480 clean Lite 34.290 0.97135 1.712 1.436 Broadcast 33.774 0.96072 2.269 1.422 Adaptive 33.778 0.96361 2.165 1.287
+720x480 light Lite 32.548 0.93510 3.085 2.934 Broadcast 32.923 0.94913 2.684 1.828 Adaptive 32.759 0.94842 2.689 1.854
+720x480 heavy Lite 29.060 0.86853 5.192 5.087 Broadcast 29.943 0.90036 4.149 3.507 Adaptive 29.699 0.89641 4.257 3.611
+720x480 sharp Lite 28.651 0.88908 5.198 5.347 Broadcast 32.154 0.94280 3.014 2.802 Adaptive 31.554 0.93831 3.151 2.869
+960x540 clean Lite 37.033 0.98161 1.237 1.377 Broadcast 36.048 0.97173 1.774 1.479 Adaptive 36.111 0.97441 1.681 1.344
+960x540 light Lite 34.575 0.94995 2.521 2.845 Broadcast 35.034 0.96221 2.145 1.868 Adaptive 34.850 0.96168 2.157 1.881
+960x540 heavy Lite 30.469 0.89251 4.416 5.010 Broadcast 31.547 0.92232 3.435 3.489 Adaptive 31.262 0.91863 3.533 3.586
+960x540 sharp Lite 30.208 0.90987 4.395 5.047 Broadcast 33.591 0.95380 2.644 2.773 Adaptive 32.981 0.95026 2.736 2.828
+1280x720 clean Lite 40.636 0.98925 0.793 1.074 Broadcast 38.824 0.98041 1.306 1.461 Adaptive 39.060 0.98313 1.206 1.286
+1280x720 light Lite 37.319 0.96337 1.993 2.568 Broadcast 37.713 0.97304 1.656 1.839 Adaptive 37.576 0.97283 1.665 1.826
+1280x720 heavy Lite 32.544 0.91962 3.593 4.670 Broadcast 33.873 0.94475 2.716 3.342 Adaptive 33.560 0.94182 2.809 3.412
+1280x720 sharp Lite 32.468 0.93311 3.485 4.278 Broadcast 34.901 0.96340 2.309 2.586 Adaptive 34.526 0.96116 2.352 2.610
+1440x1080 clean Lite 42.858 0.99211 0.614 0.915 Broadcast 39.868 0.98397 1.130 1.498 Adaptive 40.440 0.98620 1.014 1.305
+1440x1080 light Lite 39.309 0.97270 1.654 2.338 Broadcast 39.014 0.97880 1.421 1.851 Adaptive 39.157 0.97903 1.399 1.813
+1440x1080 heavy Lite 34.364 0.93806 2.998 4.573 Broadcast 35.648 0.95826 2.273 3.387 Adaptive 35.413 0.95606 2.340 3.455
+1440x1080 sharp Lite 34.292 0.94948 2.875 3.831 Broadcast 35.368 0.96929 2.097 2.485 Adaptive 35.347 0.96825 2.095 2.478
+native grid_excess Xgradient [[0.5847061276435852, 2.70562481880188], [0.0805877223610878, 2.145004987716675], [0.0591738224029541, 2.2207789421081543]]
+1920x1080 clean Lite 44.334 0.99344 0.520 0.835 Broadcast 40.272 0.98452 1.057 1.569 Adaptive 41.347 0.98763 0.905 1.332
+1920x1080 light Lite 40.252 0.97562 1.518 2.273 Broadcast 39.369 0.97974 1.348 1.931 Adaptive 39.830 0.98077 1.297 1.864
+1920x1080 heavy Lite 35.371 0.94660 2.700 4.408 Broadcast 36.428 0.96337 2.083 3.392 Adaptive 36.319 0.96204 2.127 3.435
+1920x1080 sharp Lite 35.498 0.95677 2.504 3.643 Broadcast 35.911 0.97136 1.953 2.470 Adaptive 36.104 0.97135 1.924 2.452
+2560x1440 clean Lite 46.613 0.99510 0.379 0.810 Broadcast 41.500 0.98716 0.888 1.626 Adaptive 43.236 0.99069 0.694 1.392
+2560x1440 light Lite 41.909 0.98071 1.299 2.173 Broadcast 40.410 0.98306 1.199 2.017 Adaptive 41.292 0.98454 1.118 1.952
+2560x1440 heavy Lite 37.081 0.95955 2.250 4.222 Broadcast 37.789 0.97143 1.795 3.519 Adaptive 37.881 0.97090 1.805 3.556
+2560x1440 sharp Lite 37.701 0.96780 1.984 3.358 Broadcast 37.242 0.97649 1.679 2.469 Adaptive 37.728 0.97728 1.620 2.464
