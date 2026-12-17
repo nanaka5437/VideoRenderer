@@ -27,6 +27,7 @@
 #include <map>
 #include "IVideoRenderer.h"
 #include "DX11Helper.h"
+#include "CnnUpscaler.h"
 #include "D3D11VP.h"
 #include "D3DUtil/D3D11Font.h"
 #include "D3DUtil/D3D11Geometry.h"
@@ -69,6 +70,9 @@ private:
 
 	Tex11Video_t m_TexSrcVideo; // for copy of frame
 	Tex2D_t m_TexConvertOutput;
+	CCnnUpscaler m_cnn;
+	std::atomic<unsigned> m_cnnFrames{0};
+	std::atomic<int> m_cnnActive{0};
 	Tex2D_t m_TexResize;        // for intermediate result of two-pass resize
 	CTex2DRing m_TexsPostScale;
 	Tex2D_t m_TexDither;

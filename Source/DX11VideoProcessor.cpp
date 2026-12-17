@@ -99,6 +99,9 @@ static const ScalingShaderResId s_Upscaling11ResIDs[UPSCALE_COUNT] = {
 	{IDF_PS_11_INTERP_LANCZOS2_X,  IDF_PS_11_INTERP_LANCZOS2_Y,  L"Lanczos2"          },
 	{IDF_PS_11_INTERP_LANCZOS3_X,  IDF_PS_11_INTERP_LANCZOS3_Y,  L"Lanczos3"          },
 	{IDF_PS_11_INTERP_JINC2,       IDF_PS_11_INTERP_JINC2,       L"Jinc2m"            },
+	{IDF_PS_11_INTERP_CATMULL4_X,  IDF_PS_11_INTERP_CATMULL4_Y,  L"CNN Lite"          },
+	{IDF_PS_11_INTERP_CATMULL4_X,  IDF_PS_11_INTERP_CATMULL4_Y,  L"CNN Broadcast"     },
+	{IDF_PS_11_INTERP_CATMULL4_X,  IDF_PS_11_INTERP_CATMULL4_Y,  L"CNN Adaptive"      },
 };
 
 static const ScalingShaderResId s_Downscaling11ResIDs[DOWNSCALE_COUNT] = {
@@ -388,7 +391,7 @@ CDX11VideoProcessor::CDX11VideoProcessor(CMpcVideoRenderer* pFilter, const Setti
 	m_VPFormats            = config.VPFmts;
 	m_iVPDeinterlacing     = config.iVPDeinterlacing;
 	m_bDeintDouble         = config.bDeintDouble;
-	m_bVPScaling           = config.bVPScaling;
+	m_bVPScaling           = config.bVPScaling && !IsCnnUpscaler(config.iUpscaling);
 	m_iVPSuperRes          = config.iVPSuperRes;
 	m_bVPRTXVideoHDR       = config.bVPRTXVideoHDR;
 	m_iChromaScaling       = config.iChromaScaling;
@@ -681,6 +684,8 @@ void CDX11VideoProcessor::ReleaseVP()
 
 	m_TexSrcVideo.Release();
 	m_TexConvertOutput.Release();
+	m_cnn.Reset();
+	m_cnnActive = 0;
 	m_TexResize.Release();
 	m_TexsPostScale.Release();
 
@@ -3508,6 +3513,23 @@ HRESULT CDX11VideoProcessor::ResizeShaderPass(const Tex2D_t& Tex, ID3D11Texture2
 		resizerY = (h1 == h2) ? nullptr : (h1 > k * h2) ? m_pShaderDownscaleY.p : m_pShaderUpscaleY.p;
 	}
 
+	if (IsCnnUpscaler(m_iUpscaling) && (w2 > w1 || h2 > h1) && w2 >= w1 && h2 >= h1
+			&& m_srcParams.CDepth == 8 && !SourceIsHDR() && !m_bVPUseRTXVideoHDR
+			&& Tex.pShaderResource && Tex.desc.ArraySize == 1
+			&& (Tex.desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || Tex.desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM
+				|| Tex.desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM || Tex.desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)) {
+		hr = m_cnn.Bind(m_pDevice, m_pDeviceContext, m_iUpscaling, Tex.pShaderResource, Tex.desc.Width, Tex.desc.Height);
+		if (SUCCEEDED(hr)) {
+			hr = TextureCopyRect(Tex, pRenderTarget, srcRect, dstRect, m_cnn.Combine(), nullptr, rotation, m_bFlip);
+			m_cnn.Unbind(m_pDeviceContext);
+			if (SUCCEEDED(hr)) {
+				m_cnnActive = m_iUpscaling;
+				++m_cnnFrames;
+				return hr;
+			}
+		}
+	}
+
 	if (resizerX && resizerY) {
 		// two pass resize
 
@@ -3674,6 +3696,7 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 {
 	HRESULT hr = S_OK;
 	m_bDitherUsed = false;
+	m_cnnActive = 0;
 	int rotation = m_iRotation;
 
 	CRect rSrc = srcRect;
@@ -4094,6 +4117,10 @@ HRESULT CDX11VideoProcessor::GetDisplayedImage(BYTE **ppDib, unsigned* pSize)
 HRESULT CDX11VideoProcessor::GetVPInfo(std::wstring& str)
 {
 	str = L"DirectX 11";
+	const int active = m_cnnActive.load();
+	str += std::format(L"\nCNN passes: {} ({})", m_cnnFrames.load(),
+		active ? s_Upscaling11ResIDs[active].description : L"inactive");
+	str += std::format(L"\nSecond field drops: {}", m_RenderStats.dropped2);
 	str += std::format(L"\nGraphics adapter: {}", m_strAdapterDescription);
 	str.append(L"\nVideoProcessor  : ");
 	if (m_D3D11VP.IsReady()) {
@@ -4263,8 +4290,9 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 		}
 	}
 
-	if (config.bVPScaling != m_bVPScaling) {
-		m_bVPScaling = config.bVPScaling;
+	const bool vpScaling = config.bVPScaling && !IsCnnUpscaler(config.iUpscaling);
+	if (vpScaling != m_bVPScaling) {
+		m_bVPScaling = vpScaling;
 		changeTextures = true;
 		changeVP = true; // temporary solution
 	}
@@ -4280,6 +4308,8 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 	}
 
 	if (config.iUpscaling != m_iUpscaling) {
+		m_cnn.Reset();
+		m_cnnActive = 0;
 		m_iUpscaling = config.iUpscaling;
 		changeUpscalingShader = true;
 	}
@@ -4837,7 +4867,9 @@ HRESULT CDX11VideoProcessor::DrawStats(ID3D11Texture2D* pRenderTarget)
 		str += std::format(L"\nScaling       : {}x{} -> {}x{}", m_srcRectWidth, m_srcRectHeight, dstW, dstH);
 	}
 	if (m_srcRectWidth != dstW || m_srcRectHeight != dstH) {
-		if (m_D3D11VP.IsReady() && m_bVPScaling && !m_bVPScalingUseShaders) {
+		if (IsCnnUpscaler(m_iUpscaling) && !m_cnnActive && (m_srcRectWidth < dstW || m_srcRectHeight < dstH)) {
+			str.append(L" Catmull-Rom (CNN bypass)");
+		} else if (m_D3D11VP.IsReady() && m_bVPScaling && !m_bVPScalingUseShaders) {
 			str.append(L" D3D11");
 			if (m_bVPUseSuperRes && m_srcRectWidth < dstW && m_srcRectHeight < dstH) {
 				str.append(L" SuperResolution*");

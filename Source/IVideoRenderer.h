@@ -58,8 +58,15 @@ enum :int {
 	UPSCALE_Lanczos2,
 	UPSCALE_Lanczos3,
 	UPSCALE_Jinc2,
+	UPSCALE_CnnLite,
+	UPSCALE_CnnBroadcast,
+	UPSCALE_CnnAdaptive,
 	UPSCALE_COUNT
 };
+
+inline bool IsCnnUpscaler(int mode) {
+	return mode >= UPSCALE_CnnLite && mode < UPSCALE_COUNT;
+}
 
 enum :int {
 	DOWNSCALE_Box = 0,

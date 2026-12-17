@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -55,7 +55,7 @@
       <Command>..\update_revision.cmd</Command>
     </PreBuildEvent>
     <ClCompile>
-      <AdditionalIncludeDirectories>$(SolutionDir)Include;$(ProjectDir);$(SolutionDir)external\darkmodelib\include</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir);$(SolutionDir)Include;$(ProjectDir);$(SolutionDir)external\darkmodelib\include</AdditionalIncludeDirectories>
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>stdafx.h</PrecompiledHeaderFile>
       <PreprocessorDefinitions>_DARKMODELIB_NO_INI_CONFIG;_DARKMODELIB_CUSTOM_MEM=0x002;%(PreprocessorDefinitions)</PreprocessorDefinitions>
@@ -108,6 +108,8 @@
     <ClCompile Include="PropPage.cpp" />
     <ClCompile Include="renbase2.cpp" />
     <ClCompile Include="Shaders.cpp" />
+    <ClCompile Include="CnnUpscaler.cpp" />
+    <ClInclude Include="CnnUpscaler.h" />
     <ClCompile Include="stdafx.cpp">
       <PrecompiledHeader>Create</PrecompiledHeader>
     </ClCompile>
@@ -185,4 +187,16 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <Target Name="CompileCnnShaders" BeforeTargets="ClCompile"
+          Inputs="$(ProjectDir)Cnn.hlsl;$(ProjectDir)CnnCombine.hlsl;$(MSBuildProjectFullPath)"
+          Outputs="$(IntDir)cnn_lite.h;$(IntDir)cnn_tv.h;$(IntDir)cnn_adaptive.h;$(IntDir)cnn_combine.h">
+    <PropertyGroup>
+      <CnnFxc>&quot;fxc.exe&quot; /nologo /E main /O3</CnnFxc>
+    </PropertyGroup>
+    <MakeDir Directories="$(IntDir)" />
+    <Exec Command="$(CnnFxc) /T cs_5_0 /Vn cnn_lite /Fh &quot;$(IntDir)cnn_lite.h&quot; Cnn.hlsl" />
+    <Exec Command="$(CnnFxc) /T cs_5_0 /D BROADCAST=1 /Vn cnn_tv /Fh &quot;$(IntDir)cnn_tv.h&quot; Cnn.hlsl" />
+    <Exec Command="$(CnnFxc) /T cs_5_0 /D ADAPTIVE=1 /Vn cnn_adaptive /Fh &quot;$(IntDir)cnn_adaptive.h&quot; Cnn.hlsl" />
+    <Exec Command="$(CnnFxc) /T ps_5_0 /Vn cnn_combine /Fh &quot;$(IntDir)cnn_combine.h&quot; CnnCombine.hlsl" />
+  </Target>
 </Project>
