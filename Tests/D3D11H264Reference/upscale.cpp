@@ -4,6 +4,63 @@
 #include <numeric>
 #pragma comment(lib, "d3dcompiler.lib")
 
+#include <pdh.h>
+#include <pdhmsg.h>
+#include <thread>
+#include <string>
+#pragma comment(lib, "pdh.lib")
+#pragma comment(lib, "winmm.lib")
+
+// Windows GPU Engine counters for this process only. Group engines by WDDM type.
+struct Load
+{
+    PDH_HQUERY query{};
+    PDH_HCOUNTER counter{};
+    Load()
+    {
+        CHECK(PdhOpenQueryW(nullptr, 0, &query));
+        CHECK(PdhAddEnglishCounterW(query, L"\\GPU Engine(*)\\Utilization Percentage", 0, &counter));
+        CHECK(PdhCollectQueryData(query));
+    }
+    ~Load()
+    {
+        PdhCloseQuery(query);
+    }
+    void report()
+    {
+        CHECK(PdhCollectQueryData(query));
+        DWORD bytes = 0, count = 0;
+        if (PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bytes, &count, nullptr) != PDH_MORE_DATA)
+            throw E_FAIL;
+        Bytes data(bytes);
+        auto items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W *>(data.data());
+        CHECK(PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bytes, &count, items));
+        auto prefix = L"pid_" + std::to_wstring(GetCurrentProcessId()) + L"_";
+        double graphics = 0, decode = 0, copy = 0, other = 0;
+        for (DWORD i = 0; i < count; ++i)
+        {
+            std::wstring name = items[i].szName;
+            if (name.find(prefix) != 0 || items[i].FmtValue.CStatus > 1)
+                continue;
+            double v = items[i].FmtValue.doubleValue;
+            if (name.find(L"engtype_3D") != std::wstring::npos)
+                graphics += v;
+            else if (name.find(L"engtype_VideoDecode") != std::wstring::npos)
+                decode += v;
+            else if (name.find(L"engtype_Copy") != std::wstring::npos)
+                copy += v;
+            else if (v > 0)
+            {
+                other += v;
+                printf("other %ls %.3f\n", name.c_str(), v);
+            }
+        }
+        printf("3D=%.3f decode=%.3f copy=%.3f other=%.3f\n", graphics, decode, copy, other);
+        if (graphics + decode + copy + other == 0)
+            throw E_FAIL;
+    }
+};
+
 // B_L0_16x16: use the past reference only. No explicit weight overrides.
 Bytes phase(UINT mbs, int dx, int dy)
 {
@@ -44,36 +101,72 @@ Texture2D<float> diag:register(t3);
 Texture2D<float2> uv:register(t4);
 RWTexture2D<unorm float> yOut:register(u0);
 RWTexture2D<unorm float2> uvOut:register(u1);
+#ifdef SIX_TAP
+// One 16x16 block plus a 2-sample left/top and 3-sample right/bottom halo.
+groupshared int tile[21][21];
+groupshared int horizontal[21][16];
+static const int weight[6]={1,-5,20,20,-5,1};
+#endif
 [numthreads(16,16,1)]
-void main(uint3 id:SV_DispatchThreadID) {
+void main(uint3 id:SV_DispatchThreadID, uint3 tid:SV_GroupThreadID, uint lane:SV_GroupIndex) {
  uint2 size;
  uvOut.GetDimensions(size.x,size.y);
  uint2 p=id.xy;
+#ifdef SIX_TAP
+ int2 base=int2(p)-int2(tid.xy)-2;
+ for(uint i=lane;i<441;i+=256){
+ int2 coord=clamp(base+int2(i%21,i/21),0,int2(size)-1);
+ tile[i/21][i%21]=int(src[coord]*255.0+0.5);
+ }
+ GroupMemoryBarrierWithGroupSync();
+ for(uint j=lane;j<336;j+=256){
+ int sumH=0;
+ [unroll]for(int k=0;k<6;k++)sumH+=tile[j/16][j%16+k]*weight[k];
+ horizontal[j/16][j%16]=sumH;
+ }
+ GroupMemoryBarrierWithGroupSync();
+ if(any(p>=size))return;
+ int v=0,d=0;
+ [unroll]for(int n=0;n<6;n++){
+ v+=tile[tid.y+n][tid.x+2]*weight[n];
+ d+=horizontal[tid.y+n][tid.x]*weight[n];
+ }
+ yOut[p*2]=tile[tid.y+2][tid.x+2]/255.0;
+ yOut[p*2+uint2(1,0)]=clamp((horizontal[tid.y+2][tid.x]+16)>>5,0,255)/255.0;
+ yOut[p*2+uint2(0,1)]=clamp((v+16)>>5,0,255)/255.0;
+ yOut[p*2+1]=clamp((d+512)>>10,0,255)/255.0;
+#else
  if(any(p>=size))return;
  yOut[p*2]=src[p];
  yOut[p*2+uint2(1,0)]=hor[p];
  yOut[p*2+uint2(0,1)]=ver[p];
  yOut[p*2+1]=diag[p];
+#endif
  uint2 a=p/2,b=min((p+1)/2,size/2-1);
  float2 sum=uv[a]+uv[b]+uv[uint2(a.x,b.y)]+uv[uint2(b.x,a.y)];
  uvOut[p]=floor(sum*63.75+0.5001)/255.0;
 }
 )";
 
-bool run(UINT w, UINT height)
+bool run(UINT w, UINT height, bool compare, bool reverse)
 {
     const UINT h = (height + 15) & ~15u;
     H264Probe gpu(w, h, 5);
     auto &dev = gpu.dev;
     auto &ctx = gpu.ctx;
-    ComPtr<ID3DBlob> code, err;
-    HRESULT hr = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr, "main", "cs_5_0", 0, 0,
-                            &code, &err);
-    if (err)
-        puts((char *)err->GetBufferPointer());
-    CHECK(hr);
-    ComPtr<ID3D11ComputeShader> cs;
-    CHECK(dev->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &cs));
+    ComPtr<ID3D11ComputeShader> cs[2];
+    for (int mode = 0; mode <= (compare ? 1 : 0); mode++)
+    {
+        D3D_SHADER_MACRO defs[] = {{"SIX_TAP", "1"}, {nullptr, nullptr}};
+        ComPtr<ID3DBlob> code, err;
+        HRESULT hr = D3DCompile(shader, sizeof(shader) - 1, nullptr, mode ? defs : nullptr, nullptr, "main",
+                                "cs_5_0", 0, 0, &code, &err);
+        if (err)
+            puts((char *)err->GetBufferPointer());
+        CHECK(hr);
+
+        CHECK(dev->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &cs[mode]));
+    }
     ComPtr<ID3D11Texture2D> inputs[2], planes[3], output[2], staging[2];
     ComPtr<ID3D11ShaderResourceView> luma[2], chroma[2], half[3];
     ComPtr<ID3D11UnorderedAccessView> uav[2];
@@ -130,17 +223,23 @@ bool run(UINT w, UINT height)
     gpu.waitGPU();
     UINT n = w * h / 256;
     Bytes streams[] = {phase(n, 2, 0), phase(n, 0, 2), phase(n, 2, 2)};
+    bool compute = false;
     auto frame = [&](UINT index) {
-        ctx->CopySubresourceRegion(gpu.pool.Get(), 0, 0, 0, 0, inputs[index].Get(), 0, nullptr);
-        gpu.waitGPU();
-        for (int j = 0; j < 3; ++j)
-            gpu.submit(0, BYTE(j + 2), streams[j]);
-        for (int j = 0; j < 3; ++j)
-            ctx->CopySubresourceRegion(planes[j].Get(), 0, 0, 0, 0, gpu.pool.Get(), j + 2, nullptr);
+        if (!compute)
+        {
+            ctx->CopySubresourceRegion(gpu.pool.Get(), 0, 0, 0, 0, inputs[index].Get(), 0, nullptr);
+            gpu.waitGPU();
+            for (int j = 0; j < 3; ++j)
+                gpu.submit(0, BYTE(j + 2), streams[j]);
+            for (int j = 0; j < 3; ++j)
+                ctx->CopySubresourceRegion(planes[j].Get(), 0, 0, 0, 0, gpu.pool.Get(), j + 2, nullptr);
+        }
         ID3D11ShaderResourceView *src[] = {luma[index].Get(), half[0].Get(), half[1].Get(), half[2].Get(),
                                            chroma[index].Get()};
         ID3D11UnorderedAccessView *dst[] = {uav[0].Get(), uav[1].Get()};
-        ctx->CSSetShader(cs.Get(), nullptr, 0);
+        if (compute)
+            src[1] = src[2] = src[3] = nullptr;
+        ctx->CSSetShader(cs[compute].Get(), nullptr, 0);
         ctx->CSSetShaderResources(0, 5, src);
         ctx->CSSetUnorderedAccessViews(0, 2, dst, nullptr);
         ctx->Dispatch(w / 16, h / 16, 1);
@@ -208,43 +307,86 @@ bool run(UINT w, UINT height)
                errors[3], errors[4], maxError);
         return maxError == 0;
     };
-    frame(0);
-    if (!verify(0))
-        return false;
-    frame(1);
-    if (!verify(1))
-        return false;
-    for (int i = 0; i < 30; ++i)
-        frame(i % 2);
-    std::vector<double> times;
-    using Clock = std::chrono::steady_clock;
-    constexpr int count = 900;
-    times.reserve(count);
-    for (int i = 0; i < count; ++i)
+    for (int pass = 0; pass <= (compare ? 1 : 0); ++pass)
     {
-        auto start = Clock::now();
-        frame(i % 2);
-        times.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+        compute = compare && (pass == (reverse ? 1 : 0));
+        printf("%s\n", compute ? "CS" : "NVDEC");
+        frame(0);
+        if (!verify(0))
+            return false;
+        frame(1);
+        if (!verify(1))
+            return false;
+        for (int i = 0; i < 30; ++i)
+            frame(i % 2);
+        std::vector<double> times;
+        using Clock = std::chrono::steady_clock;
+        constexpr int count = 900;
+        times.reserve(count);
+        for (int i = 0; i < count; ++i)
+        {
+            auto start = Clock::now();
+            frame(i % 2);
+            times.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+        }
+        if (!verify(1))
+            return false;
+        frame(0);
+        if (!verify(0))
+            return false;
+        std::sort(times.begin(), times.end());
+        double mean = std::accumulate(times.begin(), times.end(), 0.) / times.size();
+        printf("%ux%u mean %.3f ms p50 %.3f p95 %.3f max %.3f fps %.2f over16.67=%zu\n", w, height, mean,
+               times[count / 2 - 1], times[count * 95 / 100 - 1], times.back(), 1000 / mean,
+               size_t(times.end() - std::upper_bound(times.begin(), times.end(), 1000. / 60)));
+        if (compare)
+        {
+            constexpr int frames = 180;
+
+            auto paced = [&](int limit) {
+                auto t = Clock::now();
+                for (int i = 0; i < limit; i++)
+                {
+                    frame(i % 2);
+                    std::this_thread::sleep_until(t + std::chrono::nanoseconds((i + 1) * 1000000000LL / 60));
+                }
+                return limit / std::chrono::duration<double>(Clock::now() - t).count();
+            };
+            paced(30);
+            Load load;
+            double rate = paced(frames);
+
+            printf("paced %.2f fps ", rate);
+            load.report();
+            if (!verify(1))
+                return false;
+        }
     }
-    if (!verify(1))
-        return false;
-    frame(0);
-    if (!verify(0))
-        return false;
-    std::sort(times.begin(), times.end());
-    double mean = std::accumulate(times.begin(), times.end(), 0.) / times.size();
-    printf("%ux%u mean %.3f ms p50 %.3f p95 %.3f max %.3f fps %.2f over16.67=%zu\n", w, height, mean,
-           times[count / 2 - 1], times[count * 95 / 100 - 1], times.back(), 1000 / mean,
-           size_t(times.end() - std::upper_bound(times.begin(), times.end(), 1000. / 60)));
     return true;
 }
-int main()
+int main(int argc, char **argv)
 try
 {
+    bool reverse = argc == 2 && !strcmp(argv[1], "--reverse");
+    bool compare = reverse || (argc == 2 && !strcmp(argv[1], "--compare"));
+    if (argc > 1 && !compare)
+        return 2;
+    // Keep timer resolution identical across all benchmark phases.
+    struct TimerPeriod
+    {
+        TimerPeriod()
+        {
+            CHECK(timeBeginPeriod(1));
+        }
+        ~TimerPeriod()
+        {
+            timeEndPeriod(1);
+        }
+    } timer;
     bool ok = true;
     const UINT sizes[][2] = {{720, 480}, {960, 540}, {1280, 720}, {1440, 1080}, {1920, 1080}, {2560, 1440}};
     for (auto &size : sizes)
-        ok &= run(size[0], size[1]);
+        ok &= run(size[0], size[1], compare, reverse);
     puts(ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }

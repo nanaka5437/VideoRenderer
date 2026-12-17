@@ -1,0 +1,209 @@
+RTX A4000 | 900 uncapped + 180 paced per mode and order
+--compare
+NVIDIA RTX A4000 720x480 NV12
+CS
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+720x480 mean 0.050 ms p50 0.042 p95 0.064 max 0.872 fps 19849.06 over16.67=0
+paced 59.98 fps 3D=0.270 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVDEC
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+720x480 mean 2.134 ms p50 1.744 p95 4.054 max 14.863 fps 468.70 over16.67=0
+paced 59.99 fps 3D=1.318 decode=11.256 copy=0.130 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 960x544 NV12
+CS
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+960x540 mean 0.072 ms p50 0.057 p95 0.092 max 0.902 fps 13885.70 over16.67=0
+paced 59.98 fps 3D=0.358 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVDEC
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+960x540 mean 2.447 ms p50 2.266 p95 3.451 max 8.941 fps 408.63 over16.67=0
+paced 59.99 fps 3D=0.847 decode=12.955 copy=0.127 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 1280x720 NV12
+CS
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1280x720 mean 0.103 ms p50 0.091 p95 0.121 max 0.947 fps 9748.76 over16.67=0
+paced 59.99 fps 3D=0.907 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVDEC
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1280x720 mean 2.575 ms p50 2.294 p95 3.653 max 9.230 fps 388.29 over16.67=0
+paced 59.95 fps 3D=1.595 decode=17.653 copy=0.100 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 1440x1088 NV12
+CS
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1440x1080 mean 0.126 ms p50 0.105 p95 0.154 max 0.902 fps 7908.47 over16.67=0
+paced 59.97 fps 3D=0.728 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVDEC
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1440x1080 mean 4.292 ms p50 3.393 p95 8.897 max 27.846 fps 232.97 over16.67=3
+paced 59.98 fps 3D=1.438 decode=25.338 copy=0.094 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 1920x1088 NV12
+CS
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1920x1080 mean 0.160 ms p50 0.140 p95 0.190 max 1.485 fps 6263.93 over16.67=0
+paced 59.99 fps 3D=0.903 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVDEC
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1920x1080 mean 4.592 ms p50 4.144 p95 6.900 max 14.027 fps 217.78 over16.67=0
+paced 59.98 fps 3D=1.809 decode=33.573 copy=0.096 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 2560x1440 NV12
+CS
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+2560x1440 mean 0.227 ms p50 0.201 p95 0.444 max 1.253 fps 4399.59 over16.67=0
+paced 59.99 fps 3D=1.689 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVDEC
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+2560x1440 mean 7.315 ms p50 6.886 p95 9.696 max 14.803 fps 136.71 over16.67=0
+paced 59.97 fps 3D=2.784 decode=54.465 copy=0.092 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+PASS
+--reverse
+NVIDIA RTX A4000 720x480 NV12
+NVDEC
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+720x480 mean 1.393 ms p50 1.264 p95 1.824 max 6.277 fps 717.77 over16.67=0
+paced 59.99 fps 3D=1.152 decode=10.975 copy=0.134 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+CS
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+720x480 mean 0.108 ms p50 0.077 p95 0.104 max 3.154 fps 9292.19 over16.67=0
+paced 59.98 fps 3D=0.327 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 960x544 NV12
+NVDEC
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+960x540 mean 1.800 ms p50 1.656 p95 2.199 max 6.095 fps 555.51 over16.67=0
+paced 59.97 fps 3D=1.284 decode=12.550 copy=0.116 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+CS
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+960x540 mean 0.278 ms p50 0.147 p95 0.483 max 8.916 fps 3590.82 over16.67=0
+paced 59.99 fps 3D=0.358 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 1280x720 NV12
+NVDEC
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1280x720 mean 2.288 ms p50 2.157 p95 2.777 max 6.962 fps 437.16 over16.67=0
+paced 59.97 fps 3D=1.433 decode=18.191 copy=0.109 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+CS
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1280x720 mean 0.237 ms p50 0.090 p95 0.368 max 8.036 fps 4223.05 over16.67=0
+paced 59.98 fps 3D=0.534 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 1440x1088 NV12
+NVDEC
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1440x1080 mean 3.444 ms p50 3.281 p95 4.083 max 7.002 fps 290.36 over16.67=0
+paced 59.97 fps 3D=2.073 decode=26.688 copy=0.094 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+CS
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1440x1080 mean 0.324 ms p50 0.128 p95 0.592 max 7.585 fps 3086.65 over16.67=0
+paced 59.98 fps 3D=0.819 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 1920x1088 NV12
+NVDEC
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1920x1080 mean 4.349 ms p50 4.141 p95 5.870 max 8.210 fps 229.95 over16.67=0
+paced 59.99 fps 3D=1.805 decode=33.607 copy=0.093 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+CS
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+1920x1080 mean 0.230 ms p50 0.198 p95 0.555 max 1.552 fps 4340.40 over16.67=0
+paced 59.99 fps 3D=1.643 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+NVIDIA RTX A4000 2560x1440 NV12
+NVDEC
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+2560x1440 mean 7.216 ms p50 6.917 p95 8.977 max 11.329 fps 138.59 over16.67=0
+paced 59.99 fps 3D=2.745 decode=53.753 copy=0.089 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+CS
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+input0 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+2560x1440 mean 0.286 ms p50 0.244 p95 0.607 max 1.556 fps 3496.35 over16.67=0
+paced 59.98 fps 3D=1.719 decode=0.000 copy=0.000 other=0.000
+input1 errors orig/H/V/D/UV 0/0/0/0/0 max 0
+PASS

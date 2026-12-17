@@ -77,3 +77,53 @@ uses 1000/60 ms. Initialization, input creation, CPU checks, upstream video
 decoding, deinterlacing, HDR and presentation are excluded. Results quantify
 this standalone path only. See upscale-results.txt for one RTX A4000 run
 on Windows driver 32.0.16.2147.
+
+## Compute shader comparison
+
+Build upscale.cpp as above. Run `upscale.exe --compare` (CS first) and
+`upscale.exe --reverse` (NVDEC first). With no arguments the original
+NVDEC-only test runs without performance counters. The comparison needs
+access to Windows GPU Engine performance counters.
+
+The CS path performs the entire luma filter and interleave in one cs_5_0
+dispatch. A group of 16x16 threads loads a 21x21 clamped tile and shares
+unrounded horizontal sums. Both paths use identical chroma code. The
+comparison runs both modes on the same D3D11 device with the same input
+textures. The decoder is initialized once per resolution. No decode commands
+are submitted during the CS measurements. Both paths wait for GPU completion
+per frame. NVDEC includes its extra reference copy, synchronization, decode,
+three output copies and final shader. Results measure end-to-end processing
+of resident textures, not isolated shader or decoder execution time.
+
+In each order and for each mode, run 30 warm-up frames followed by 900
+uncapped frames for wall time. Separately pace to 60 fps with 30 warm-up
+frames and 180 measured frames. PDH reports Windows GPU Engine utilization
+for this PID during the paced interval, summed by engine type. The 3D queue
+includes compute dispatches and can include transfers and waits. It does
+not measure SM occupancy. Different engine percentages are not additive.
+Pacing can catch up after a late frame. The over16.67 counts are from the
+uncapped test. GPU clocks and other workloads were not controlled.
+
+See comparison.txt for both runs. The summary uses equal-weight means
+of the two orders. Input sizes in the device banner include padding.
+The per-mode timing rows use visible dimensions.
+
+Both orders request a 1 ms timer period throughout the test process.
+The two P50 columns show CS-first and NVDEC-first runs respectively.
+The threshold count is the sum across runs. Timing uses CPU wall-clock
+including scheduling stalls. Treat the results as system-specific.
+
+| Input | Mode | Mean ms | P50 ms (1 / 2) | >16.67 ms /1800 | 3D % | Decode % | Copy % |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 720x480 | CS | 0.079 | 0.042 / 0.077 | 0 | 0.298 | 0.000 | 0.000 |
+| 720x480 | NVDEC | 1.764 | 1.744 / 1.264 | 0 | 1.235 | 11.116 | 0.132 |
+| 960x540 | CS | 0.175 | 0.057 / 0.147 | 0 | 0.358 | 0.000 | 0.000 |
+| 960x540 | NVDEC | 2.123 | 2.266 / 1.656 | 0 | 1.066 | 12.753 | 0.121 |
+| 1280x720 | CS | 0.170 | 0.091 / 0.090 | 0 | 0.721 | 0.000 | 0.000 |
+| 1280x720 | NVDEC | 2.431 | 2.294 / 2.157 | 0 | 1.514 | 17.922 | 0.105 |
+| 1440x1080 | CS | 0.225 | 0.105 / 0.128 | 0 | 0.773 | 0.000 | 0.000 |
+| 1440x1080 | NVDEC | 3.868 | 3.393 / 3.281 | 3 | 1.756 | 26.013 | 0.094 |
+| 1920x1080 | CS | 0.195 | 0.140 / 0.198 | 0 | 1.273 | 0.000 | 0.000 |
+| 1920x1080 | NVDEC | 4.470 | 4.144 / 4.141 | 0 | 1.807 | 33.590 | 0.095 |
+| 2560x1440 | CS | 0.257 | 0.201 / 0.244 | 0 | 1.704 | 0.000 | 0.000 |
+| 2560x1440 | NVDEC | 7.266 | 6.886 / 6.917 | 0 | 2.764 | 54.109 | 0.090 |
