@@ -127,3 +127,83 @@ including scheduling stalls. Treat the results as system-specific.
 | 1920x1080 | NVDEC | 4.470 | 4.144 / 4.141 | 0 | 1.807 | 33.590 | 0.095 |
 | 2560x1440 | CS | 0.257 | 0.201 / 0.244 | 0 | 1.704 | 0.000 | 0.000 |
 | 2560x1440 | NVDEC | 7.266 | 6.886 / 6.917 | 0 | 2.764 | 54.109 | 0.090 |
+
+## Single-dispatch x2 residual CNN
+
+Build upscale.cpp as above with the checked-in weights.h. The benchmark still
+creates a D3D11 H.264 decoder for the shared test harness. Neither timed
+shader submits any video decode operations. Run `upscale.exe --cnn` for
+6-tap then CNN and `upscale.exe --cnn-reverse` for the opposite order.
+Timing and PDH sampling are identical to --compare. CS means 6-tap.
+Outputs are separate 8-bit luma and interleaved chroma textures.
+
+Each luma invocation subtracts the center sample from a clamped 5x5 patch,
+divides by 32, then evaluates Conv5x5(1,16), ReLU, Conv1x1(16,12), ReLU,
+Conv1x1(12,4). Multiply the four residuals by 32 and add the original
+center before interleaving TL/TR/BL/BR. Inference uses 672 FP32 parameters
+and 640 MACs per LR pixel. Chroma is unchanged from the baseline method.
+For random input the CNN checker tests all phases on a 31-pixel grid plus
+the last row/column with a tolerance of one code value versus scalar FP32.
+Its error counts and maximum are for out-of-tolerance samples only.
+
+### Training and evaluation
+
+Use an empty scratch directory with a copy of the executable. Point TEST
+at the absolute path to this test directory. The scripts depend on local
+Windows ThemeA-D wallpapers under C:/Windows/Web/Wallpaper and Python
+with NumPy, Pillow, SciPy and PyTorch. Images are not distributed.
+
+```bat
+python "%TEST%\quality.py" prepare
+upscale.exe --quality
+python "%TEST%\quality.py" score
+```
+
+This writes q*.lr and q*.sr in the current directory. The two GPU methods
+consume identical inputs. For optional retraining, run train.py on CUDA in
+a scratch directory, replace weights.h with the generated header and rebuild.
+Adam uses random 5x5 patches from ThemeA-C (img20-31) at native and 60%
+scale, Gaussian sigma 0.7/0.85/1.0 then even-coordinate decimation.
+Training is stochastic and exact weights may vary by environment.
+
+The four ThemeD evaluation pictures (img32-35) are each center-fitted with
+Lanczos to the output dimensions. Very large references may be upsampled.
+Blur and subsample as above with sigma 0.85 or 0.5. PSNR uses 255 peak
+over the entire 8-bit grayscale plane. SSIM uses an 11x11 Gaussian window,
+sigma 1.5, population moments and valid centers. Report arithmetic means
+over four images. This measures synthetic degradation on stills, not
+broadcast compression, color fidelity or temporal stability.
+
+RTX A4000, equal-weight averages across both test orders. See cnn-results.txt.
+A positive PSNR gain on matched blur does not imply a gain on sharper sources.
+In these tests sigma 0.5 consistently favored the six-tap baseline.
+
+| Input | Mode | Mean ms | P50 ms (1 / 2) | >16.67 ms /1800 | 3D % | Decode % | Copy % |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 720x480 | CS | 0.088 | 0.044 / 0.070 | 0 | 0.351 | 0.000 | 0.000 |
+| 720x480 | CNN | 0.203 | 0.146 / 0.121 | 0 | 0.879 | 0.000 | 0.000 |
+| 960x540 | CS | 0.144 | 0.052 / 0.139 | 0 | 0.480 | 0.000 | 0.000 |
+| 960x540 | CNN | 0.269 | 0.237 / 0.155 | 0 | 1.224 | 0.000 | 0.000 |
+| 1280x720 | CS | 0.144 | 0.084 / 0.109 | 0 | 0.689 | 0.000 | 0.000 |
+| 1280x720 | CNN | 0.310 | 0.268 / 0.240 | 0 | 1.930 | 0.000 | 0.000 |
+| 1440x1080 | CS | 0.204 | 0.124 / 0.144 | 0 | 0.931 | 0.000 | 0.000 |
+| 1440x1080 | CNN | 0.449 | 0.372 / 0.367 | 0 | 3.277 | 0.000 | 0.000 |
+| 1920x1080 | CS | 0.265 | 0.135 / 0.146 | 0 | 1.012 | 0.000 | 0.000 |
+| 1920x1080 | CNN | 0.587 | 0.441 / 0.459 | 0 | 4.171 | 0.000 | 0.000 |
+| 2560x1440 | CS | 0.311 | 0.191 / 0.190 | 0 | 1.710 | 0.000 | 0.000 |
+| 2560x1440 | CNN | 0.894 | 0.766 / 0.753 | 0 | 7.053 | 0.000 | 0.000 |
+
+```text
+720x480 sigma=0.85 6tap 43.688 0.99178 CNN 46.711 0.99362 PSNRwins=4/4
+720x480 sigma=0.5 6tap 45.116 0.99254 CNN 42.825 0.98968 PSNRwins=0/4
+960x540 sigma=0.85 6tap 45.334 0.99291 CNN 47.988 0.99404 PSNRwins=4/4
+960x540 sigma=0.5 6tap 46.600 0.99325 CNN 44.300 0.99059 PSNRwins=0/4
+1280x720 sigma=0.85 6tap 47.110 0.99373 CNN 49.307 0.99432 PSNRwins=3/4
+1280x720 sigma=0.5 6tap 48.166 0.99374 CNN 45.902 0.99127 PSNRwins=0/4
+1440x1080 sigma=0.85 6tap 48.610 0.99454 CNN 50.351 0.99465 PSNRwins=3/4
+1440x1080 sigma=0.5 6tap 49.720 0.99462 CNN 47.183 0.99217 PSNRwins=0/4
+1920x1080 sigma=0.85 6tap 50.009 0.99556 CNN 51.460 0.99541 PSNRwins=3/4
+1920x1080 sigma=0.5 6tap 51.118 0.99567 CNN 48.501 0.99356 PSNRwins=0/4
+2560x1440 sigma=0.85 6tap 52.506 0.99679 CNN 53.081 0.99644 PSNRwins=2/4
+2560x1440 sigma=0.5 6tap 54.120 0.99716 CNN 50.582 0.99548 PSNRwins=0/4
+```

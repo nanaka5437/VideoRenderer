@@ -1,4 +1,7 @@
 #include "H264Probe.h"
+#include "weights.h"
+#include <fstream>
+static_assert(std::size(weights) == 672);
 #include <d3dcompiler.h>
 #include <chrono>
 #include <numeric>
@@ -101,6 +104,34 @@ Texture2D<float> diag:register(t3);
 Texture2D<float2> uv:register(t4);
 RWTexture2D<unorm float> yOut:register(u0);
 RWTexture2D<unorm float2> uvOut:register(u1);
+#ifdef CNN
+cbuffer Model : register(b0) {float4 params[168];}
+float coeff(uint i) {return params[i/4][i%4];}
+float4 predict(int2 pos,int2 size) {
+    float center=round(src[pos]*255.0);
+    float patch[25];
+    [unroll] for(int i=0;i<25;i++){
+        int2 q=clamp(pos+int2(i%5,i/5)-2,0,size-1);
+        patch[i]=(round(src[q]*255.0)-center)/32.0;
+    }
+    float a[16];
+    [unroll] for(int j=0;j<16;j++){
+        float sum=coeff(400+j);
+        [unroll] for(int k=0;k<25;k++)sum+=coeff(25*j+k)*patch[k];
+        a[j]=max(0.0,sum);
+    }
+    float b[12];
+    [unroll] for(int l=0;l<12;l++){
+        float sum=coeff(608+l);
+        [unroll] for(int m=0;m<16;m++)sum+=coeff(416+l*16+m)*a[m];
+        b[l]=max(0.0,sum);
+    }
+    float4 residual=params[167];
+    [unroll] for(int n=0;n<4;n++)
+        [unroll] for(int r=0;r<12;r++)residual[n]+=coeff(620+n*12+r)*b[r];
+    return saturate((center+32.0*residual)/255.0);
+}
+#endif
 #ifdef SIX_TAP
 // One 16x16 block plus a 2-sample left/top and 3-sample right/bottom halo.
 groupshared int tile[21][21];
@@ -137,10 +168,18 @@ void main(uint3 id:SV_DispatchThreadID, uint3 tid:SV_GroupThreadID, uint lane:SV
  yOut[p*2+1]=clamp((d+512)>>10,0,255)/255.0;
 #else
  if(any(p>=size))return;
+#ifdef CNN
+ float4 sr=predict(int2(p),int2(size));
+ yOut[p*2]=sr.x;
+ yOut[p*2+uint2(1,0)]=sr.y;
+ yOut[p*2+uint2(0,1)]=sr.z;
+ yOut[p*2+1]=sr.w;
+#else
  yOut[p*2]=src[p];
  yOut[p*2+uint2(1,0)]=hor[p];
  yOut[p*2+uint2(0,1)]=ver[p];
  yOut[p*2+1]=diag[p];
+#endif
 #endif
  uint2 a=p/2,b=min((p+1)/2,size/2-1);
  float2 sum=uv[a]+uv[b]+uv[uint2(a.x,b.y)]+uv[uint2(b.x,a.y)];
@@ -148,16 +187,47 @@ void main(uint3 id:SV_DispatchThreadID, uint3 tid:SV_GroupThreadID, uint lane:SV
 }
 )";
 
-bool run(UINT w, UINT height, bool compare, bool reverse)
+// Compare the four GPU phases with scalar FP32 inference on a grid including edges.
+void reference(const Bytes &data, int w, int h, int x, int y, int *result)
+{
+    float a[16]{}, b[12]{};
+    float center = data[w * y + x];
+    for (int i = 0; i < 16; i++)
+    {
+        float sum = weights[400 + i];
+        for (int k = 0; k < 25; k++)
+        {
+            int q = std::clamp(y + k / 5 - 2, 0, h - 1) * w + std::clamp(x + k % 5 - 2, 0, w - 1);
+            sum += weights[i * 25 + k] * (data[q] - center) / 32;
+        }
+        a[i] = std::max(sum, 0.f);
+    }
+    for (int i = 0; i < 12; i++)
+    {
+        float sum = weights[608 + i];
+        for (int k = 0; k < 16; k++)
+            sum += weights[416 + i * 16 + k] * a[k];
+        b[i] = std::max(sum, 0.f);
+    }
+    for (int i = 0; i < 4; i++)
+    {
+        float sum = weights[668 + i];
+        for (int k = 0; k < 12; k++)
+            sum += weights[620 + i * 12 + k] * b[k];
+        result[i] = std::clamp(int(center + 32 * sum + 0.5f), 0, 255);
+    }
+}
+
+bool run(UINT w, UINT height, bool compare, bool reverse, bool cnn, bool quality)
 {
     const UINT h = (height + 15) & ~15u;
     H264Probe gpu(w, h, 5);
     auto &dev = gpu.dev;
     auto &ctx = gpu.ctx;
-    ComPtr<ID3D11ComputeShader> cs[2];
-    for (int mode = 0; mode <= (compare ? 1 : 0); mode++)
+    ComPtr<ID3D11ComputeShader> cs[3];
+    for (int mode = 0; mode <= (cnn ? 2 : compare ? 1 : 0); mode++)
     {
-        D3D_SHADER_MACRO defs[] = {{"SIX_TAP", "1"}, {nullptr, nullptr}};
+        D3D_SHADER_MACRO defs[] = {{mode == 2 ? "CNN" : "SIX_TAP", "1"}, {nullptr, nullptr}};
         ComPtr<ID3DBlob> code, err;
         HRESULT hr = D3DCompile(shader, sizeof(shader) - 1, nullptr, mode ? defs : nullptr, nullptr, "main",
                                 "cs_5_0", 0, 0, &code, &err);
@@ -223,9 +293,14 @@ bool run(UINT w, UINT height, bool compare, bool reverse)
     gpu.waitGPU();
     UINT n = w * h / 256;
     Bytes streams[] = {phase(n, 2, 0), phase(n, 0, 2), phase(n, 2, 2)};
-    bool compute = false;
+    int mode = 0;
+    ComPtr<ID3D11Buffer> model;
+    D3D11_BUFFER_DESC bd{sizeof(weights), D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER};
+    D3D11_SUBRESOURCE_DATA init{weights};
+    CHECK(dev->CreateBuffer(&bd, &init, &model));
+    ctx->CSSetConstantBuffers(0, 1, model.GetAddressOf());
     auto frame = [&](UINT index) {
-        if (!compute)
+        if (!mode)
         {
             ctx->CopySubresourceRegion(gpu.pool.Get(), 0, 0, 0, 0, inputs[index].Get(), 0, nullptr);
             gpu.waitGPU();
@@ -237,9 +312,9 @@ bool run(UINT w, UINT height, bool compare, bool reverse)
         ID3D11ShaderResourceView *src[] = {luma[index].Get(), half[0].Get(), half[1].Get(), half[2].Get(),
                                            chroma[index].Get()};
         ID3D11UnorderedAccessView *dst[] = {uav[0].Get(), uav[1].Get()};
-        if (compute)
+        if (mode)
             src[1] = src[2] = src[3] = nullptr;
-        ctx->CSSetShader(cs[compute].Get(), nullptr, 0);
+        ctx->CSSetShader(cs[mode].Get(), nullptr, 0);
         ctx->CSSetShaderResources(0, 5, src);
         ctx->CSSetUnorderedAccessViews(0, 2, dst, nullptr);
         ctx->Dispatch(w / 16, h / 16, 1);
@@ -258,7 +333,7 @@ bool run(UINT w, UINT height, bool compare, bool reverse)
             CHECK(ctx->Map(staging[j].Get(), 0, D3D11_MAP_READ, 0, &map));
             auto check = [&](int phaseIndex, UINT x, UINT y, int expected) {
                 int got = ((BYTE *)map.pData)[map.RowPitch * y + x];
-                if (got != expected)
+                if (abs(got - expected) > (mode == 2 && phaseIndex < 4 ? 1 : 0))
                 {
                     if (!errors[phaseIndex]++)
                         printf("phase %d (%u,%u): %d expected %d\n", phaseIndex, x, y, got, expected);
@@ -268,7 +343,17 @@ bool run(UINT w, UINT height, bool compare, bool reverse)
             for (int y = 0; y < int(height); ++y)
                 for (int x = 0; x < int(w); ++x)
                 {
-                    if (!j)
+                    if (!j && mode == 2)
+                    {
+                        if ((x % 31 == 0 || x == int(w) - 1) && (y % 31 == 0 || y == int(height) - 1))
+                        {
+                            int pred[4];
+                            reference(data, w, height, x, y, pred);
+                            for (int i = 0; i < 4; i++)
+                                check(i, 2 * x + i % 2, 2 * y + i / 2, pred[i]);
+                        }
+                    }
+                    else if (!j)
                     {
                         constexpr int taps[] = {1, -5, 20, 20, -5, 1};
                         int hor = 0, ver = 0, diag = 0;
@@ -307,10 +392,40 @@ bool run(UINT w, UINT height, bool compare, bool reverse)
                errors[3], errors[4], maxError);
         return maxError == 0;
     };
+    if (quality)
+    {
+        std::string stem = "q" + std::to_string(w);
+        std::ifstream fi(stem + ".lr", std::ios::binary);
+        std::ofstream fo(stem + ".sr", std::ios::binary);
+        for (int example = 0; example < 8; example++)
+        {
+            auto &data = images[0];
+            fi.read((char *)data.data(), w * height);
+            if (!fi)
+                throw E_FAIL;
+            for (UINT y = height; y < h; ++y)
+                memcpy(data.data() + w * y, data.data() + w * (height - 1), w);
+            ctx->UpdateSubresource(inputs[0].Get(), 0, nullptr, data.data(), w, 0);
+            for (int m : {1, 2})
+            {
+                mode = m;
+                frame(0);
+                ctx->CopyResource(staging[0].Get(), output[0].Get());
+                D3D11_MAPPED_SUBRESOURCE map{};
+                CHECK(ctx->Map(staging[0].Get(), 0, D3D11_MAP_READ, 0, &map));
+                for (UINT y = 0; y < height * 2; ++y)
+                    fo.write((const char *)map.pData + map.RowPitch * y, 2 * w);
+                ctx->Unmap(staging[0].Get(), 0);
+                if (!fo)
+                    throw E_FAIL;
+            }
+        }
+        return true;
+    }
     for (int pass = 0; pass <= (compare ? 1 : 0); ++pass)
     {
-        compute = compare && (pass == (reverse ? 1 : 0));
-        printf("%s\n", compute ? "CS" : "NVDEC");
+        mode = compare ? ((pass == (reverse ? 1 : 0)) ? 1 : (cnn ? 2 : 0)) : 0;
+        printf("%s\n", mode == 1 ? "CS" : mode == 2 ? "CNN" : "NVDEC");
         frame(0);
         if (!verify(0))
             return false;
@@ -367,8 +482,11 @@ bool run(UINT w, UINT height, bool compare, bool reverse)
 int main(int argc, char **argv)
 try
 {
-    bool reverse = argc == 2 && !strcmp(argv[1], "--reverse");
-    bool compare = reverse || (argc == 2 && !strcmp(argv[1], "--compare"));
+    bool quality = argc == 2 && !strcmp(argv[1], "--quality");
+    bool cnn = quality || (argc == 2 && (!strcmp(argv[1], "--cnn") || !strcmp(argv[1], "--cnn-reverse")));
+    bool reverse =
+        (cnn && !quality && !strcmp(argv[1], "--cnn-reverse")) || argc == 2 && !strcmp(argv[1], "--reverse");
+    bool compare = cnn || reverse || (argc == 2 && !strcmp(argv[1], "--compare"));
     if (argc > 1 && !compare)
         return 2;
     // Keep timer resolution identical across all benchmark phases.
@@ -386,7 +504,7 @@ try
     bool ok = true;
     const UINT sizes[][2] = {{720, 480}, {960, 540}, {1280, 720}, {1440, 1080}, {1920, 1080}, {2560, 1440}};
     for (auto &size : sizes)
-        ok &= run(size[0], size[1], compare, reverse);
+        ok &= run(size[0], size[1], compare, reverse, cnn, quality);
     puts(ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }
