@@ -207,3 +207,91 @@ In these tests sigma 0.5 consistently favored the six-tap baseline.
 2560x1440 sigma=0.85 6tap 52.506 0.99679 CNN 53.081 0.99644 PSNRwins=2/4
 2560x1440 sigma=0.5 6tap 54.120 0.99716 CNN 50.582 0.99548 PSNRwins=0/4
 ```
+
+## Broadcast x2 vs Lite
+
+Build upscale.cpp as above. Run `upscale.exe --broadcast` and
+`upscale.exe --broadcast-reverse`. CNN in the log is the original Lite
+model. Broadcast uses a 7x7 patch, 32 and 24 hidden ReLU channels and
+four subpixel residuals (2492 FP32 parameters, 2432 MACs per input
+pixel). The shader and the scalar reference share the Lite evaluation
+layout with different dimensions. Both models are single-frame luma
+models. UV remains bilinear. No CUDA or Python is needed for playback
+of the benchmark. Existing timing, PDH and CPU spot-check conventions
+apply. No renderer changes are included.
+
+### Building a local dataset
+
+Use completed MPEG-2 video transport streams on disk. In an empty scratch
+directory with upscale.exe, set TEST to the test directory. The Python
+scripts use PyAV 19, NumPy, Pillow, SciPy and CUDA PyTorch. Only run the
+training step to replace the bundled model. It writes broadcast.h in the
+current directory. Copy it to TEST and rebuild before testing new weights.
+
+```bat
+python "%TEST%\broadcast.py" a.ts b.ts c.ts d.ts e.ts f.ts
+python "%TEST%\broadcast_quality.py" prepare g.ts h.ts i.ts j.ts
+upscale.exe --broadcast-quality
+python "%TEST%\broadcast_quality.py" score
+```
+
+Use four different 1440x1080 programs for evaluation. The test uses the
+stored pixel grid without display aspect correction. Scratch files b*.lr,
+b*.ref and b*.sr contain local luma samples. Do not publish recordings.
+Different recordings and training environments will give different results.
+
+Training takes five short clips from each of six recordings. FFmpeg bwdif
+produces one progressive picture per decoded frame. Pick a detailed 896x512
+crop in each clip. Apply Gaussian blur (sigma 0.5/0.7/0.9/1.15), 2x
+decimation and optional unsharp masking or softening. Encode and decode
+each seven-frame sequence with MPEG-2, two B frames, fixed qmin=qmax
+chosen among 3, 5, 8, 13 and 20. The training set uses display positions
+0, 2, 3 and 5 (I, B, P, B). Blocks and ringing arise from actual encoding,
+not artificial overlays. The MSE training objective does not label individual
+noise types. Adam runs for 8000 steps on 8192 randomly drawn patches per
+step. The target is the source before the extra degradation and already
+contains broadcast artifacts.
+
+### Interpretation
+
+Four held-out clips use one reference each at display positions 0/2/3/5.
+Resize each to the target using Lanczos before generating lower-resolution
+inputs. Higher resolutions therefore include interpolated reference detail.
+Clean, light and heavy share sigma 0.85 with no extra codec, Q4 and Q15
+respectively. Sharp uses sigma 0.5, unsharp gain 0.35 and Q8. Each score
+is an unweighted four-program average from GPU readback. The columns
+after each model name are PSNR (dB, peak 255), SSIM (valid 11x11 Gaussian),
+MAE on the 8x8 LR grid (every 16th output row or column), and MAE near
+edges (3x3 reference range under 8 and 13x13 range above 40). These last
+two errors are proxies, not isolated measures of block or mosquito noise.
+Wins counts programs with a higher Broadcast PSNR.
+
+The native comparison processes all seven frames in each of the four clips
+after deinterlacing without another encode or resize. Grid excess measures
+mean adjacent luma change across 8-pixel boundaries minus the mean at
+interior offsets 3 and 4 on the original sample grid in both directions.
+Xgradient is mean absolute horizontal difference at full output resolution.
+Neither metric proves higher fidelity without an uncompressed source.
+
+Measured on RTX A4000. The timing and utilization columns average both
+orders. See broadcast-results.txt for per-run logs and quality scores.
+
+| Input | Mode | Mean ms | P50 ms (1 / 2) | >16.67 ms /1800 | 3D % | Decode % | Copy % |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 720x480 | CNN | 0.255 | 0.246 / 0.139 | 0 | 0.933 | 0.000 | 0.000 |
+| 720x480 | Broadcast | 0.825 | 0.666 / 0.667 | 0 | 4.568 | 0.000 | 0.000 |
+| 960x540 | CNN | 0.267 | 0.199 / 0.208 | 0 | 1.054 | 0.000 | 0.000 |
+| 960x540 | Broadcast | 1.069 | 0.955 / 0.959 | 0 | 7.431 | 0.000 | 0.000 |
+| 1280x720 | CNN | 0.384 | 0.246 / 0.237 | 0 | 2.061 | 0.000 | 0.000 |
+| 1280x720 | Broadcast | 1.852 | 1.647 / 1.686 | 0 | 12.851 | 0.000 | 0.000 |
+| 1440x1080 | CNN | 0.495 | 0.379 / 0.369 | 0 | 3.179 | 0.000 | 0.000 |
+| 1440x1080 | Broadcast | 3.083 | 2.850 / 2.875 | 0 | 20.840 | 0.000 | 0.000 |
+| 1920x1080 | CNN | 0.586 | 0.467 / 0.483 | 0 | 4.277 | 0.000 | 0.000 |
+| 1920x1080 | Broadcast | 4.119 | 3.882 / 3.912 | 0 | 25.056 | 0.000 | 0.000 |
+| 2560x1440 | CNN | 0.881 | 0.773 / 0.795 | 0 | 7.155 | 0.000 | 0.000 |
+| 2560x1440 | Broadcast | 7.326 | 7.185 / 7.269 | 0 | 39.775 | 0.000 | 0.000 |
+
+Under heavy recompression, Broadcast improved PSNR in 24/24 comparisons.
+Without additional compression, mean PSNR was lower at all sizes. Native
+grid excess fell from 0.585 to 0.081 while Xgradient fell from 2.706 to
+2.145, indicating a smoothing tradeoff.
