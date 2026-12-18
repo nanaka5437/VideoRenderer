@@ -75,14 +75,18 @@ private:
 	std::atomic<unsigned> m_cnnFrames{0};
 	std::atomic<int> m_cnnActive{0};
 
-	// Frame interpolation. Every source picture is shown half a frame later,
-	// the picture halfway to it from the previous one takes its original place.
-	enum InterpolationStep { INTERP_None, INTERP_Store, INTERP_Midpoint };
+	// Frame interpolation. Samples are requested early to show the pictures between the previous
+	// and the new source picture before its time. Source pictures that are shown keep their time.
 	CFrameInterpolator m_interpolator;
+	CInterpolationSchedule m_interpolationSchedule;
 	bool m_bFrameInterpolation = false;
-	InterpolationStep m_interpolationStep = INTERP_None; // what Process() has to do with the converted picture
+	bool m_bInterpolationStore = false;  // Process() has to hand the converted picture to m_interpolator
+	float m_interpolationPosition = 0;   // and, if not 0, to draw the picture at this position instead
+	std::atomic<bool> m_bGeneratedPictureShown{false};
 	REFERENCE_TIME m_rtPictureCost = 0; // average time to draw and present one picture, without the wait for its turn
 	std::atomic<const wchar_t*> m_strInterpolationBypass{L"waiting"}; // nullptr if the current sample qualifies
+	std::atomic<REFERENCE_TIME> m_rtSampleLead{0};
+	std::atomic<float> m_interpolationRatio{0};
 	std::atomic<unsigned> m_interpolatedFrames{0};
 	std::atomic<unsigned> m_interpolationSkips{0};
 	Tex2D_t m_TexResize;        // for intermediate result of two-pass resize
@@ -363,6 +367,8 @@ public:
 	BOOL GetAlignmentSize(const CMediaType& mt, SIZE& Size) override;
 
 	HRESULT ProcessSample(IMediaSample* pSample) override;
+	REFERENCE_TIME GetSampleLead() override { return m_rtSampleLead; }
+	bool IsGeneratedPictureShown() override { return m_bGeneratedPictureShown; }
 	HRESULT CopySample(IMediaSample* pSample);
 	const wchar_t* GetInterpolationBypass(const REFERENCE_TIME rtFrameDur);
 	HRESULT RenderInterpolated(const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur);

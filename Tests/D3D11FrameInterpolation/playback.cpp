@@ -4,17 +4,20 @@
 //   run pause stop    graph state                  wait=MS             keep running
 //   seek=PERCENT      of the duration              step                one frame
 //   dib=FILE          displayedImage               snapshot=FILE       GetCurrentImage
-//   delay=MS          extra time per Present()     trace=FILE          write and clear the records
+//   delay=MS          extra time per Present()     upstream=MS         extra time before every sample
+//   trace=FILE        write and clear the records  page=FILE           switch on in the settings page
 //   info              statistics                   registry            check loading and saving
 #define wmain play_wmain // shares the graph helpers of the CNN playback test
 #include "../D3D11H264Reference/Playback/play.cpp"
 #undef wmain
 #include <d3d11.h>
 #include <dxgi1_2.h>
+#include "resource.h"
 #include <algorithm>
 #include <mutex>
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "gdi32.lib")
 
 struct Shown
 {
@@ -108,6 +111,21 @@ struct Recorder
         shown.push_back(s);
     }
 
+    // Reads the latest pictures, too. Only while the renderer does not draw.
+    void finish()
+    {
+        std::lock_guard guard(lock);
+        for (int i = 0; i < RING; i++)
+            if (strips[i])
+            {
+                CComPtr<ID3D11Device> device;
+                CComPtr<ID3D11DeviceContext> ctx;
+                strips[i]->GetDevice(&device);
+                device->GetImmediateContext(&ctx);
+                read(ctx, i);
+            }
+    }
+
     void presented(IDXGISwapChain *chain)
     {
         std::lock_guard guard(lock);
@@ -154,6 +172,37 @@ HRESULT STDMETHODCALLTYPE hookedPresent(IDXGISwapChain *chain, UINT interval, UI
     return hr;
 }
 
+// A decoder that is slower than usual.
+using ReceiveFn = HRESULT(STDMETHODCALLTYPE *)(IMemInputPin *, IMediaSample *);
+ReceiveFn realReceive = nullptr;
+std::atomic<int> upstream{0};
+HRESULT STDMETHODCALLTYPE hookedReceive(IMemInputPin *pin, IMediaSample *sample)
+{
+    if (int ms = upstream)
+    {
+        LARGE_INTEGER now, frequency;
+        QueryPerformanceFrequency(&frequency);
+        QueryPerformanceCounter(&now);
+        const LONGLONG end = now.QuadPart + frequency.QuadPart * ms / 1000;
+        Sleep(std::max(0, ms - 3)); // Sleep() alone is up to 1 ms too long
+        do
+            QueryPerformanceCounter(&now);
+        while (now.QuadPart < end);
+    }
+    return realReceive(pin, sample);
+}
+
+void *patch(IUnknown *object, int index, void *replacement)
+{
+    void **table = *reinterpret_cast<void ***>(object);
+    DWORD old;
+    if (!VirtualProtect(table + index, sizeof(void *), PAGE_EXECUTE_READWRITE, &old))
+        throw HRESULT_FROM_WIN32(GetLastError());
+    void *original = InterlockedExchangePointer(table + index, replacement);
+    VirtualProtect(table + index, sizeof(void *), old, &old);
+    return original;
+}
+
 // All swap chains of the process share one virtual function table.
 void hookPresent(HWND wnd)
 {
@@ -170,18 +219,131 @@ void hookPresent(HWND wnd)
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
     CComPtr<IDXGISwapChain1> chain;
     CHECK(factory->CreateSwapChainForHwnd(device, wnd, &desc, nullptr, nullptr, &chain));
-    void **table = *reinterpret_cast<void ***>(chain.p);
-    DWORD old;
-    if (!VirtualProtect(table + 8, sizeof(void *), PAGE_EXECUTE_READWRITE, &old))
-        throw HRESULT_FROM_WIN32(GetLastError());
-    realPresent = reinterpret_cast<PresentFn>(InterlockedExchangePointer(table + 8, reinterpret_cast<void *>(&hookedPresent)));
-    VirtualProtect(table + 8, sizeof(void *), old, &old);
+    realPresent = reinterpret_cast<PresentFn>(patch(chain, 8, reinterpret_cast<void *>(&hookedPresent)));
+}
+
+void hookReceive(IBaseFilter *renderer)
+{
+    CComPtr<IEnumPins> pins;
+    CComPtr<IPin> pin;
+    CHECK(renderer->EnumPins(&pins));
+    CHECK(pins->Next(1, &pin, nullptr));
+    CComQIPtr<IMemInputPin> input(pin);
+    if (!input)
+        throw E_NOINTERFACE;
+    realReceive = reinterpret_cast<ReceiveFn>(patch(input, 6, reinterpret_cast<void *>(&hookedReceive)));
 }
 
 void writeFile(const std::wstring &path, const void *data, size_t size)
 {
     if (!std::ofstream(path.c_str(), std::ios::binary).write((const char *)data, size))
         throw E_FAIL;
+}
+
+struct PageSite : IPropertyPageSite
+{
+    STDMETHODIMP QueryInterface(REFIID iid, void **object) override
+    {
+        *object = iid == IID_IUnknown || iid == __uuidof(IPropertyPageSite) ? this : nullptr;
+        return *object ? S_OK : E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return 2; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
+    STDMETHODIMP OnStatusChange(DWORD) override { return S_OK; }
+    STDMETHODIMP GetLocaleID(LCID *id) override { return *id = GetUserDefaultLCID(), S_OK; }
+    STDMETHODIMP GetPageContainer(IUnknown **) override { return E_NOTIMPL; }
+    STDMETHODIMP TranslateAccelerator(MSG *) override { return S_FALSE; }
+};
+
+#define EXPECT(condition)                                                                                                        \
+    do                                                                                                                           \
+    {                                                                                                                            \
+        if (!(condition))                                                                                                        \
+        {                                                                                                                        \
+            printf("line %d: %s\n", __LINE__, #condition);                                                                       \
+            throw E_FAIL;                                                                                                        \
+        }                                                                                                                        \
+    } while (0)
+
+// Uses the settings page like the user does and leaves the interpolation switched on.
+void settingsPage(const wchar_t *module, IBaseFilter *renderer, IVideoRenderer *vr, const std::wstring &image)
+{
+    TestBackend backend; // Apply writes to the registry
+    backend.select(true);
+    const auto context = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+    auto page = create<IPropertyPage>(module, L"{DA46D181-07D6-441D-B314-019AEB10148A}");
+    PageSite site;
+    IUnknown *object = renderer;
+    CHECK(page->SetPageSite(&site));
+    CHECK(page->SetObjects(1, &object));
+    PROPPAGEINFO info{sizeof(info)};
+    CHECK(page->GetPageInfo(&info));
+    CoTaskMemFree(info.pszTitle);
+    CoTaskMemFree(info.pszDocString);
+    CoTaskMemFree(info.pszHelpFile);
+    const int w = info.size.cx, h = info.size.cy;
+    HWND host = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, w, h, nullptr, nullptr,
+                                GetModuleHandle(nullptr), nullptr);
+    ShowWindow(host, SW_SHOWNOACTIVATE);
+    const RECT rect{0, 0, w, h};
+    CHECK(page->Activate(host, &rect, FALSE));
+    CHECK(page->Show(SW_SHOW));
+    HWND dialog = GetWindow(host, GW_CHILD);
+    auto click = [&](int id) {
+        HWND button = GetDlgItem(dialog, id);
+        EXPECT(IsWindowEnabled(button));
+        if (id != IDC_BUTTON1)
+            CheckDlgButton(dialog, id, !IsDlgButtonChecked(dialog, id));
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), (LPARAM)button);
+    };
+    auto enabled = [&](int id) { return IsWindowEnabled(GetDlgItem(dialog, id)) != FALSE; };
+    auto current = [&] {
+        Settings_t sets;
+        vr->GetSettings(sets);
+        return sets.bFrameInterpolation;
+    };
+    auto stored = [&] {
+        DWORD value = 2, size = sizeof(value);
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\\MPC-BE Filters\\MPC Video Renderer", L"FrameInterpolation", RRF_RT_REG_DWORD,
+                     nullptr, &value, &size);
+        return value;
+    };
+    EXPECT(!current() && !IsDlgButtonChecked(dialog, IDC_CHECK21) && page->IsPageDirty() == S_FALSE && enabled(IDC_CHECK5));
+    click(IDC_CHECK21);
+    EXPECT(page->IsPageDirty() == S_OK && !current() && !enabled(IDC_CHECK5) && !enabled(IDC_COMBO8));
+    click(IDC_CHECK1); // Direct3D 9
+    EXPECT(!enabled(IDC_CHECK21) && enabled(IDC_CHECK5));
+    click(IDC_CHECK1);
+    EXPECT(enabled(IDC_CHECK21) && !enabled(IDC_CHECK5));
+    CHECK(page->Apply());
+    EXPECT(current() && stored() == 1);
+    pump(200);
+
+    BITMAPINFOHEADER header{sizeof(header), w, -h, 1, 32};
+    void *pixels = nullptr;
+    HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
+    HBITMAP bitmap = CreateDIBSection(dc, (BITMAPINFO *)&header, DIB_RGB_COLORS, &pixels, nullptr, 0);
+    auto previous = SelectObject(dc, bitmap);
+    EXPECT(PrintWindow(host, dc, PW_CLIENTONLY));
+    GdiFlush();
+    Bytes dib(sizeof(header) + size_t(w) * h * 4);
+    memcpy(dib.data(), &header, sizeof(header));
+    memcpy(dib.data() + sizeof(header), pixels, size_t(w) * h * 4);
+    writeFile(image, dib.data(), dib.size());
+    SelectObject(dc, previous);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+
+    click(IDC_BUTTON1); // Default, not applied
+    EXPECT(!IsDlgButtonChecked(dialog, IDC_CHECK21) && enabled(IDC_CHECK5) && current() && stored() == 1);
+    CHECK(page->Deactivate());
+    CHECK(page->SetObjects(0, nullptr));
+    CHECK(page->SetPageSite(nullptr));
+    DestroyWindow(host);
+    SetThreadDpiAwarenessContext(context);
+    EXPECT(current());
+    printf("settings page ok, %dx%d\n", w, h);
 }
 
 int wmain(int argc, wchar_t **argv)
@@ -267,6 +429,7 @@ try
     vr->SetSettings(cfg);
     connect(graph, src, dec);
     connect(graph, dec, ren);
+    hookReceive(ren);
     CHECK(graph->SetDefaultSyncSource());
     CHECK(filter->GetSyncSource(&recorder.clock));
     CHECK(window->SetWindowPosition(0, 0, w, h));
@@ -355,8 +518,20 @@ try
         }
         else if (command == L"delay")
             recorder.delay = number;
+        else if (command == L"upstream")
+            upstream = number;
+        else if (command == L"page")
+        {
+            settingsPage(argv[1], ren, vr, text);
+            vr->GetSettings(cfg);
+        }
         else if (command == L"trace")
+        {
+            OAFilterState state;
+            if (ctl->GetState(0, &state) == S_OK && state == State_Paused)
+                recorder.finish();
             recorder.save(text);
+        }
         else if (command == L"info")
         {
             std::wstring s;

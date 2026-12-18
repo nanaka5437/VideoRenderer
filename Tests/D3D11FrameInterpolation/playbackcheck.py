@@ -3,7 +3,7 @@
 python playbackcheck.py playback.exe renderer.ax LAV-x64-folder
 
 A bright bar moves 8 of 1280 pixels per source frame, so its position in a back buffer tells which
-point in time the picture shows: whole numbers are source frames, halves are generated midpoints.
+point in time the picture shows: whole numbers are source frames, the others are generated pictures.
 Needs a display of about 60 Hz that is switched on. Do not use the computer during the timing tests.
 """
 from fractions import Fraction
@@ -37,7 +37,7 @@ def picture(n, fields=False):
     return yuv
 
 
-def clip(name, rate, codec="libx264", pix="yuv420p", seconds=24, fields=False, **options):
+def clip(name, rate, codec="libx264", pix="yuv420p", seconds=45, fields=False, still=0, **options):
     path = Path(name)
     if path.exists():
         return
@@ -48,7 +48,7 @@ def clip(name, rate, codec="libx264", pix="yuv420p", seconds=24, fields=False, *
         ctx.options = {k.replace("_", "-"): v for k, v in options.items()}
         for i in range(int(seconds * rate)):
             frame = av.VideoFrame.from_ndarray(picture(i, fields), format="yuv420p").reformat(format=pix)
-            frame.pts, frame.time_base = i, 1 / rate
+            frame.pts, frame.time_base = i + i // 48 * still, 1 / rate
             out.mux(stream.encode(frame))
         out.mux(stream.encode(None))
     path.with_suffix(".tmp").replace(path)
@@ -59,6 +59,9 @@ def make_clips():
     clip("p30.ts", TV, **x264)
     clip("p24.ts", FILM, **x264)
     clip("p60.ts", FAST, **x264)
+    clip("p25.ts", Fraction(25), seconds=15, **x264)
+    clip("p50.ts", Fraction(50), seconds=15, **x264)
+    clip("gaps.ts", FILM, seconds=20, still=12, **x264)  # half a second longer after every two seconds
     clip("i30.ts", TV, fields=True, x264_params="tff=1", **x264)
     clip("hdr.ts", TV, "libx265", "yuv420p10le", 8, preset="ultrafast",
          x265_params="log-level=error:repeat-headers=1:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc")
@@ -107,6 +110,12 @@ def lag(data, fps):
     return np.angle(angle.mean()) / 2 / np.pi * period, period
 
 
+def later(on, off, fps):
+    """How much later the source pictures of one trace are shown than those of another one in ms."""
+    (a, period), (b, _) = lag(off, fps), lag(on, fps)
+    return (b - a + period / 2) % period - period / 2
+
+
 def intervals(data):
     """Display refreshes between consecutive presents, from DXGI."""
     known = {}
@@ -116,14 +125,15 @@ def intervals(data):
     return np.array([known[b] - known[a] for a, b in zip(ids, ids[1:]) if b == a + 1])
 
 
-def report(label, data):
+def report(label, data, step=.5):
+    """Share of the pictures that advance by the given part of a source frame."""
     d, r = steps(data), intervals(data)
-    half = np.mean(np.abs(d - .5) < .1)
-    print(f"{label}: {rate(data):.2f} pictures/s, half steps {half:.1%}, "
+    even = np.mean(np.abs(d - step) < .1)
+    print(f"{label}: {rate(data):.2f} pictures/s, steps of {step} {even:.1%}, "
           f"whole {np.mean(np.abs(d - 1) < .1):.1%}, repeated {np.mean(np.abs(d) < .1):.1%}, "
           f"backwards {np.sum(d < -.1)}, refreshes per picture "
           + ", ".join(f"{k}: {np.mean(r == k):.1%}" for k in np.unique(r)), flush=True)
-    return half
+    return even
 
 
 def capture(name):
@@ -137,26 +147,35 @@ def line(text, key):
 
 
 def timing():
-    for source, fps in (("p30.ts", 30000 / 1001), ("p24.ts", 24000 / 1001)):
+    for source, fps, step in (("p30.ts", 30000 / 1001, .5), ("p24.ts", 24000 / 1001, .4)):
         text = play(source, "vp=0", "run", "wait=2500", "trace=warm.csv", "wait=4000", "trace=off.csv", "on",
-                    "wait=2000", "trace=warm.csv", "wait=6000", "trace=on.csv", "info", "wait=100")
+                    "wait=2000", "trace=warm.csv", "wait=20000", "trace=on.csv", "info", "wait=100")  # all display phases
         off, on = trace("off.csv"), trace("on.csv")
-        assert report(source + " off", off) < .02
-        assert report(source + " on", on) > .95
+        assert report(source + " off", off, step) < .02
+        assert report(source + " on", on, step) > .95
+        assert np.mean(intervals(on) == 1) > .95
         print(line(text, "Frame interpolation"), "/", line(text, "drawn "))
-        assert abs(rate(off) / fps - 1) < .02 and abs(rate(on) / fps / 2 - 1) < .03
+        assert abs(rate(off) / fps - 1) < .02 and abs(rate(on) * step / fps - 1) < .03
         assert np.sum(steps(on) < -.1) == 0
         # A blend of two pictures would widen the bar, a warped one does not.
         p = position(on)
         whole = np.abs(p - np.rint(p)) < .1
         inside = (p > 3) & (p < PERIOD - 3)
         widths = [np.sqrt(12 * np.median(on["variance"][inside & m])) * W for m in (whole, ~whole)]
-        print(f"bar width: source {widths[0]:.2f}, midpoint {widths[1]:.2f} of {BAR} pixels")
+        print(f"bar width: source {widths[0]:.2f}, generated {widths[1]:.2f} of {BAR} pixels")
         assert abs(widths[0] - widths[1]) < .5
-        (a, period), (b, _) = lag(off, fps), lag(on, fps)
-        delay = (b - a + period / 2) % period - period / 2
+        delay = later(on, off, fps)
         print(f"source pictures are {delay:.1f} ms later than without interpolation, half a frame is {500 / fps:.1f} ms")
-        assert abs(delay - 500 / fps) < 9
+        assert abs(delay) < 2
+
+
+def rates():
+    for source, step in (("p25.ts", 5 / 12), ("p50.ts", 5 / 6)):
+        text = play(source, "on", "run", "wait=2500", "trace=warm.csv", "wait=8000", "trace=rate.csv", "info")
+        data = trace("rate.csv")
+        assert report(source, data, round(step, 3)) > .95 and np.sum(steps(data) < -.1) == 0
+        print(line(text, "Frame interpolation"), "/", line(text, "drawn "))
+        assert np.mean(intervals(data) == 1) > .95
 
 
 def bypasses():
@@ -201,35 +220,78 @@ def transitions():
     print("pause, seek, stop and switching during playback keep the order")
 
 
+def holds():
+    # A still has to show a source picture, whether it is a pause or a gap between the time stamps.
+    commands = [c for i in range(12) for c in ("run", f"wait={1000 + 37 * i}", "pause", "wait=150", f"trace=h{i}.csv")]
+    play("p24.ts", "on", "run", "wait=1500", *commands)
+    last = []
+    for i in range(12):
+        data = trace(f"h{i}.csv")
+        assert np.sum(steps(data) < -.1) == 0, i
+        last.append(position(data)[-1] % 1)
+    print("shown during a pause:", np.round(last, 2))
+    assert np.all(np.abs(np.array(last) - np.rint(last)) < .1)
+
+    play("gaps.ts", "on", "run", "wait=2500", "trace=warm.csv", "wait=12000", "trace=gaps.csv")
+    data = trace("gaps.csv")
+    report("gaps.ts", data, .4)
+    held = np.flatnonzero(np.diff(data["ms"]) > 300)
+    p = position(data)[held] % 1
+    print("shown during a gap:", np.round(p, 2))
+    assert len(held) >= 4 and np.all(np.abs(p - np.rint(p)) < .1) and np.sum(steps(data) < -.1) == 0
+
+
+def page():
+    # The settings page switches the interpolation on during playback.
+    text = play("p30.ts", "run", "wait=1500", "page=page.dib", "wait=2500", "trace=warm.csv", "wait=3000", "trace=page.csv", "info")
+    print(line(text, "settings page"), "/", line(text, "Frame interpolation"))
+    assert report("switched on in the settings page", trace("page.csv")) > .95
+
+
 def overload():
-    # With too little time for both pictures the midpoints have to go first.
+    # With too little time for all pictures the generated ones have to go first.
     for delay in (12, 20, 24, 28):
-        slowed(delay)
+        slowed("delay", delay)
+    for delay in (8, 14, 20, 34):
+        slowed("delay", delay, "p24.ts", 24000 / 1001, .4)
 
 
-def source_share(data):
+def upstream():
+    # Samples that come too late for the generated pictures have to be shown in time, not dropped.
+    # 30 ms are too much even without interpolation, the delay adds up in both cases.
+    for delay in (10, 20, 28):
+        slowed("upstream", delay)
+    for delay in (10, 20, 36):
+        slowed("upstream", delay, "p24.ts", 24000 / 1001, .4)
+
+
+def source_share(data, fps):
     p = position(data)
     seconds = (data["ms"][-1] - data["ms"][0]) / 1000
-    return np.sum(np.abs(p - np.rint(p)) < .1) / (seconds * 30000 / 1001)
+    return np.sum(np.abs(p - np.rint(p)) < .1) / (seconds * fps)
 
 
-def slowed(delay):
-    text = play("p30.ts", "vp=0", "on", "run", "wait=2000", f"delay={delay}", "wait=1500", "trace=warm.csv", "wait=4000",
-                "trace=slow.csv", "info", "delay=0", "wait=1500", "trace=warm.csv", "wait=2500", "trace=back.csv")
-    slow = trace("slow.csv")
-    report(f"{delay} ms per picture", slow)
-    print(line(text, "Frame interpolation"), "/", line(text, "drawn "))
+def slowed(where, delay, source="p30.ts", fps=30000 / 1001, step=.5):
+    measure = "wait=1500", "trace=warm.csv", "wait=4000"
+    text = play(source, "vp=0", "run", "wait=2000", f"{where}={delay}", *measure, "trace=off.csv", "info",
+                "on", *measure, "trace=slow.csv", "info", f"{where}=0", *measure, "trace=back.csv")
+    off, slow = trace("off.csv"), trace("slow.csv")
+    report(f"{source} {where} {delay} ms", slow, step)
+    print(line(text, "Frame interpolation"))
     assert np.sum(steps(slow) < -.1) == 0
-    play("p30.ts", "vp=0", "run", "wait=2000", f"delay={delay}", "wait=1500", "trace=warm.csv", "wait=4000", "trace=off.csv")
-    share, plain = source_share(slow), source_share(trace("off.csv"))
-    print(f"source pictures shown: {share:.1%}, without interpolation {plain:.1%}")
-    assert share > plain - .03
-    assert report("recovered", trace("back.csv")) > .95
+    first, both = (int(x.split()[-1]) for x in text.splitlines() if x.startswith("drawn "))
+    late = later(slow[-60:], off[-60:], fps)  # delays add up, look at the end
+    # Every picture is a source picture without interpolation, every other one if 5 are shown for 2.
+    expected = source_share(off, fps) * (.5 if step == .4 and np.mean(np.abs(steps(slow) - step) < .1) > .5 else 1)
+    print(f"source pictures shown: {source_share(slow, fps):.1%}, without interpolation {source_share(off, fps):.1%}, "
+          f"dropped {both - first} and {first}, {late:.1f} ms later")
+    assert source_share(slow, fps) > expected - .03 and both - first <= first + 2 and late < 5
+    assert report("recovered", trace("back.csv"), step) > .95
 
 
 if __name__ == "__main__":
     PLAYBACK, RENDERER, LAV = (str(Path(p).resolve()) for p in sys.argv[1:4])
-    wanted = sys.argv[4:] or ["registry", "bypasses", "stills", "transitions", "timing", "overload"]
+    wanted = sys.argv[4:] or ["registry", "bypasses", "stills", "page", "transitions", "holds", "rates", "timing", "overload", "upstream"]
     make_clips()
     for name in wanted:
         print("==", name, flush=True)

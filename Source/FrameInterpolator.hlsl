@@ -1,15 +1,20 @@
-// Motion compensated midpoint of two consecutive progressive RGB pictures.
-// RGB version of the ADAPTIVE variant in Tests/D3D11FrameInterpolation/memc.hlsl.
-// Compiled once per entry point (cs_5_0), "search" also with FIRST for the coarsest level.
+// Motion compensated picture between two consecutive progressive RGB pictures.
+// RGB version of the ADAPTIVE variant in Tests/D3D11FrameInterpolation/memc.hlsl, extended by "compare" and "doubt".
+// Compiled once per entry point (cs_5_0).
 // Vectors are in pixels of the pyramid level they belong to, one per 8x8 block.
 
-Texture2D<float>  lumaA    : register(t0); // earlier picture
+Texture2D<float>  lumaA    : register(t0); // earlier picture. synth: doubt
 Texture2D<float>  lumaB    : register(t1); // later picture
-Texture2D<float4> flow     : register(t2); // search: A to B in xy, B to A in zw. midpoint: motion, confidence, length
+Texture2D<float4> flow     : register(t2); // search: A to B in xy, B to A in zw. compare, synth: A to B, confidence, length. doubt: differences, length
 Texture2D<float>  sceneCut : register(t3);
 Texture2D<float4> imageA   : register(t4);
 Texture2D<float4> imageB   : register(t5);
 SamplerState linearClamp   : register(s0);
+
+cbuffer Constants : register(b0)
+{
+	float position; // of the missing picture, from 0 = earlier to 1 = later picture
+};
 
 RWTexture2D<float>  lumaOut  : register(u0);
 RWTexture2D<float4> vectors  : register(u1);
@@ -36,7 +41,7 @@ void down(uint3 id : SV_DispatchThreadID)
 	lumaOut[id.xy] = lumaA.SampleLevel(linearClamp, (2 * id.xy + 1) / float2(w, h), 0);
 }
 
-// Coarse luma change detector. The earlier picture is held across hard cuts.
+// Coarse luma change detector. Across hard cuts the nearer picture is shown.
 groupshared float changes[256];
 
 [numthreads(16, 16, 1)]
@@ -74,31 +79,67 @@ void reduce(uint i, uint count)
 	}
 }
 
+// The coarsest level has 1/8 of the size, so this is 96 pixels in each direction. More range tore more
+// contours in the tests without a clear gain.
+static const int RANGE = 12;
+static const uint SIDE = 2 * RANGE + 1;
+
+// Test all vectors on the coarsest level, each lane every 32nd one for both directions.
+[numthreads(32, 1, 1)]
+void searchFirst(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
+{
+	uint w, h;
+	lumaA.GetDimensions(w, h);
+	float2 inv = 1.0 / float2(w, h);
+	float2 p[16], refs[16];
+	int k;
+	[unroll] for (k = 0; k < 16; k++) {
+		p[k] = (block.xy * 8 + uint2(k % 4, k / 4) * 2 + 1) * inv;
+		refs[k] = float2(lumaA.SampleLevel(linearClamp, p[k], 0), lumaB.SampleLevel(linearClamp, p[k], 0));
+	}
+	float2 best = 1e9;
+	float4 choice = 0;
+	for (uint n = i; n < SIDE * SIDE; n += 32) {
+		float2 v = int2(uint2(n % SIDE, n / SIDE)) - RANGE;
+		float2 err = 0;
+		[unroll] for (k = 0; k < 16; k++) {
+			float2 q = p[k] + v * inv;
+			err += abs(refs[k] - float2(lumaB.SampleLevel(linearClamp, q, 0), lumaA.SampleLevel(linearClamp, q, 0)));
+		}
+		err = err * (255.0 / 16) + (abs(v.x) + abs(v.y)) * 0.145;
+		if (err.x < best.x) {
+			best.x = err.x;
+			choice.xy = v;
+		}
+		if (err.y < best.y) {
+			best.y = err.y;
+			choice.zw = v;
+		}
+	}
+	costs[i] = best;
+	choices[i] = choice;
+	reduce(i, 32);
+	if (i == 0) vectors[block.xy] = choices[0];
+}
+
 static const int2 neighbours[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
 
-// Each lane tests one candidate for both directions.
+// Refine the vectors of the next coarser level. Each lane tests one candidate for both directions.
 [numthreads(32, 1, 1)]
 void search(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
 {
 	uint w, h;
 	lumaA.GetDimensions(w, h);
 	float2 inv = 1.0 / float2(w, h);
-	float4 seed = 0, v = 0; // the lanes without a candidate of their own test zero motion
-#ifndef FIRST
 	int2 parent = block.xy / 2;
 	uint pw, ph;
 	flow.GetDimensions(pw, ph);
-	seed = 2 * flow[parent];
+	float4 seed = 2 * flow[parent];
+	float4 v = 0; // the lanes without a candidate of their own test zero motion
+	if (i < 25)
+		v = seed + (int2(i % 5, i / 5) - 2).xyxy;
 	if (i >= 26 && i < 30)
 		v = 2 * flow[clamp(parent + neighbours[i - 26], 0, int2(pw, ph) - 1)];
-#endif
-	if (i < 25) {
-		float2 offset = int2(i % 5, i / 5) - 2;
-#ifdef FIRST
-		offset *= 2;
-#endif
-		v = seed + offset.xyxy;
-	}
 	float2 err = 0;
 	[unroll] for (int k = 0; k < 16; k++) {
 		float2 p = (block.xy * 8 + uint2(k % 4, k / 4) * 2 + 1) * inv;
@@ -120,9 +161,9 @@ float4 readFlow(float2 p, float2 grid)
 }
 
 // The search gives the motion of blocks in A and in B. Find the motion that passes through each
-// block of the missing picture by comparing symmetric warps, and rate how far it can be trusted.
+// block of the missing picture by comparing both warped pictures, and rate how far it can be trusted.
 [numthreads(16, 1, 1)]
-void midpoint(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
+void motion(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
 {
 	uint w, h, gw, gh;
 	lumaA.GetDimensions(w, h);
@@ -130,8 +171,8 @@ void midpoint(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
 	float2 inv = 1.0 / float2(w, h), grid = float2(gw, gh);
 	float2 center = block.xy * 8 + 4;
 	float4 v = flow[block.xy];
-	float2 f = readFlow(center - 0.5 * v.xy, grid).xy;
-	float2 r = -readFlow(center - 0.5 * v.zw, grid).zw;
+	float2 f = readFlow(center - position * v.xy, grid).xy;
+	float2 r = -readFlow(center - (1 - position) * v.zw, grid).zw;
 	float2 seed = (f + r) * 0.5;
 	float2 d = 0; // lane 15 keeps zero motion, its cost survives the reduction
 	if (i < 9) d = round(seed) + (int2(i % 3, i / 3) - 1);
@@ -144,15 +185,15 @@ void midpoint(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
 	float err = 0;
 	[unroll] for (int k = 0; k < 16; k++) {
 		float2 p = block.xy * 8 + uint2(k % 4, k / 4) * 2 + 1;
-		err += abs(lumaA.SampleLevel(linearClamp, (p - 0.5 * d) * inv, 0)
-		         - lumaB.SampleLevel(linearClamp, (p + 0.5 * d) * inv, 0));
+		err += abs(lumaA.SampleLevel(linearClamp, (p - position * d) * inv, 0)
+		         - lumaB.SampleLevel(linearClamp, (p + (1 - position) * d) * inv, 0));
 	}
 	costs[i] = err * (255.0 / 16) + 0.09 * length(d - seed) + 0.03 * length(d);
 	choices[i] = d.xyxy;
 	reduce(i, 16);
 	if (i == 0) {
 		float2 best = choices[0].xy;
-		float2 left = center - 0.5 * best, right = center + 0.5 * best;
+		float2 left = center - position * best, right = center + (1 - position) * best;
 		float2 forward = readFlow(left, grid).xy;
 		float2 reverse = readFlow(right, grid).zw;
 		float mismatch = max(length(forward - best), length(reverse + best));
@@ -171,13 +212,54 @@ void midpoint(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
 	}
 }
 
+// Mean squared luma difference of both pictures in each block of the missing picture, with the motion in x, without it in y.
+// The length of the motion in z.
+[numthreads(8, 8, 1)]
+void compare(uint3 id : SV_DispatchThreadID)
+{
+	uint w, h, gw, gh;
+	lumaA.GetDimensions(w, h);
+	flow.GetDimensions(gw, gh);
+	if (any(id.xy >= uint2(gw, gh))) return;
+	float2 inv = 1.0 / float2(w, h);
+	float2 sum = 0;
+	[unroll] for (int k = 0; k < 16; k++) {
+		uint2 q = min(id.xy * 8 + uint2(k % 4, k / 4) * 2, uint2(w, h) - 1);
+		float2 p = q + 0.5;
+		float2 d = readFlow(p, float2(gw, gh)).xy;
+		float moved = lumaA.SampleLevel(linearClamp, (p - position * d) * inv, 0)
+		            - lumaB.SampleLevel(linearClamp, (p + (1 - position) * d) * inv, 0);
+		float stayed = lumaA[q] - lumaB[q];
+		sum += float2(moved * moved, stayed * stayed);
+	}
+	vectors[id.xy] = float4(sum * (255.0 * 255.0 / 16), flow[id.xy].w, 0);
+}
+
+// Drawings that change, objects that appear or vanish and motion beyond the search range have no correct match. The pictures
+// moved by the best vectors then still differ in a whole area, where warping would tear contours apart. The distinction from
+// noise and fine texture is that the motion did not remove most of the difference. The limits are stricter for long vectors,
+// because a wrong match is more likely among more candidates and more visible.
+[numthreads(8, 8, 1)]
+void doubt(uint3 id : SV_DispatchThreadID)
+{
+	uint gw, gh;
+	flow.GetDimensions(gw, gh);
+	if (any(id.xy >= uint2(gw, gh))) return;
+	float3 sum = 0;
+	[unroll] for (int k = 0; k < 25; k++)
+		sum += flow[clamp(int2(id.xy) + int2(k % 5, k / 5) - 2, 0, int2(gw, gh) - 1)].xyz;
+	float2 rms = sqrt(sum.xy / 25);
+	float limit = lerp(1, 0.4, smoothstep(24, 46, sum.z / 25));
+	lumaOut[id.xy] = smoothstep(6, 14, rms.x / limit) * smoothstep(0.2, 0.4, rms.x / (rms.y + 1) / limit);
+}
+
 // Luma difference in 8-bit limited range steps.
 float difference(float3 x, float3 y)
 {
 	return 219 * abs(dot(x - y, lumaWeights));
 }
 
-// Blend both warped pictures, falling back to the average of the originals where the motion is doubtful.
+// Blend both warped pictures, falling back to a blend of the originals where the motion is doubtful.
 [numthreads(16, 16, 1)]
 void synth(uint3 id : SV_DispatchThreadID)
 {
@@ -186,17 +268,16 @@ void synth(uint3 id : SV_DispatchThreadID)
 	flow.GetDimensions(gw, gh);
 	if (any(id.xy >= uint2(w, h))) return;
 	float3 origA = imageA[id.xy].rgb;
+	float3 origB = imageB[id.xy].rgb;
 	if (sceneCut[uint2(0, 0)] > 0.5) {
-		imageOut[id.xy] = float4(origA, 1);
+		imageOut[id.xy] = float4(position > 0.5 ? origB : origA, 1);
 		return;
 	}
-	float3 origB = imageB[id.xy].rgb;
 	float2 inv = 1.0 / float2(w, h);
 	float2 p = id.xy + 0.5;
 	float4 m = readFlow(p, float2(gw, gh));
-	float2 delta = m.xy * 0.5;
-	float3 warpA = imageA.SampleLevel(linearClamp, (p - delta) * inv, 0).rgb;
-	float3 warpB = imageB.SampleLevel(linearClamp, (p + delta) * inv, 0).rgb;
+	float3 warpA = imageA.SampleLevel(linearClamp, (p - position * m.xy) * inv, 0).rgb;
+	float3 warpB = imageB.SampleLevel(linearClamp, (p + (1 - position) * m.xy) * inv, 0).rgb;
 	float moved = difference(warpA, warpB);
 	float stayed = difference(origA, origB);
 	// Avoid moving stationary detail and reduce errors near occlusions.
@@ -207,5 +288,6 @@ void synth(uint3 id : SV_DispatchThreadID)
 	// Retain cleanly aligned moving edges and protect static overlays.
 	float edge = smoothstep(8, 38, stayed) * agreement;
 	trust *= lerp(m.z, 1, edge) * local * lerp(0.45, 1.0, agreement);
-	imageOut[id.xy] = float4(lerp((origA + origB) * 0.5, (warpA + warpB) * 0.5, trust), 1);
+	trust *= 1 - lumaA.SampleLevel(linearClamp, p / (8 * float2(gw, gh)), 0);
+	imageOut[id.xy] = float4(lerp(lerp(origA, origB, position), lerp(warpA, warpB, position), trust), 1);
 }

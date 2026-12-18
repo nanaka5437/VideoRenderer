@@ -353,19 +353,47 @@ of the medians. The two timing protocols are not interchangeable.
 
 ## Renderer
 
-`Source/FrameInterpolator.*` is the /DADAPTIVE algorithm without any history,
-applied to the converted RGB picture before scaling and subtitles. It is off
-by default and has no dialog item yet. Set the DWORD `FrameInterpolation` to 1
-under `HKCU\Software\MPC-BE Filters\MPC Video Renderer` and reopen the player.
+`Source/FrameInterpolator.*` is the /DADAPTIVE algorithm without any history
+and with a check for failed matches, see below. It is applied to the converted
+RGB picture before scaling and subtitles. It is off
+by default. Switch on "Frame interpolation (SDR)" in the settings, stored
+as the DWORD `FrameInterpolation` under
+`HKCU\Software\MPC-BE Filters\MPC Video Renderer`.
 
-Progressive SDR sources are doubled on D3D11 if the display refreshes at
-least twice as often. Other sources are shown as before, with the reason in
-the statistics. A midpoint needs the next source picture. Source pictures
-are therefore shown half a frame later, and audio is not delayed to match.
+Progressive SDR sources are shown on D3D11 with one picture per refresh if
+the display refreshes at least 1.1 times as often. The rate is a simple
+fraction of the source rate, chosen by CInterpolationSchedule:
+
+| Source | Display | Pictures per source picture | Positions between two source pictures |
+|---|---|---|---|
+| 23.976 | 60 | 5/2 | 0.4 0.8, then 0.2 0.6 and the source picture |
+| 25 | 60 | 12/5 | multiples of 1/12 |
+| 29.97 | 60 | 2 | 0.5 |
+| 50 | 60 | 6/5 | multiples of 1/6 |
+| 23.976 | 120 | 5/2 | every other refresh |
+| 23.976 | 144 | 3 | every other refresh |
+
+Faster displays show each picture for several refreshes, with at least about
+60 pictures per second and twice the source rate. The fraction may be 0.15 %
+off, the factor between 60 and 59.94 Hz leads to one irregular refresh in
+about 17 seconds.
+
+Other sources are shown as before, with the reason in the statistics.
 Pictures after a seek or a gap and pictures shown while paused or stepping
-are source pictures. If drawing two pictures takes too long, the midpoint
-is left out. D3D11 video processor scaling, including Super Resolution,
-is not used while the setting is on, even if the source is not doubled.
+are source pictures. If the playback pauses at a generated picture, or if
+the next sample is more than 0.1 seconds away, the source picture replaces
+it. D3D11 video processor scaling, including Super Resolution, is not used
+while the setting is on, even if nothing is interpolated.
+
+All pictures are shown at the time of their position, so the source pictures
+among them keep their presentation time. Samples are requested early enough
+to draw the pictures in front of them, only the decision to drop a sample
+still depends on its own time. Only the source picture is shown if the
+others cannot be drawn in time, or if the sample comes too late for them.
+That is always the case for live sources that deliver samples just in time.
+
+The motion is searched once for each pair of source pictures, only the steps
+after it depend on the position.
 
 Build the x64 Release renderer first, it creates the memc_*.h files. Then, in
 a scratch directory with memc.exe built with /DADAPTIVE:
@@ -377,15 +405,140 @@ set CL=/nologo /std:c++20 /MT /EHsc /O2 /DUNICODE /D_UNICODE /DNDEBUG /D_CRT_SEC
 cl /DNOMINMAX /I%REPO%\_obj\Release_x64\MpcVideoRenderer %TEST%\component.cpp %REPO%\Source\DX11Helper.cpp
 python %TEST%\componentcheck.py component.exe memc.exe recording.ts 0.46
 component.exe 1920 1080 in.bgra
-cl /I%REPO%\Source %TEST%\playback.cpp
+cl /I%REPO%\Source %TEST%\playback.cpp /link /MANIFEST:EMBED /MANIFESTINPUT:%TEST%\playback.manifest
 python %TEST%\playbackcheck.py playback.exe %REPO%\_bin\Filter_x64\MpcVideoRenderer64.ax LAV-x64-folder
+python %TEST%\modes.py memc.exe recording.ts 0.46 name
+python %TEST%\artifacts.py old-component.exe component.exe sheet.png movie.mp4 recording.ts
 ```
 
-componentcheck.py compares both implementations with withheld pictures.
-Without an output file component.exe prints GPU times. playbackcheck.py
+componentcheck.py compares both implementations with withheld pictures and
+checks the positions 1/3 and 2/3 of the component. component.exe also tests
+the schedule. Without an output file it prints GPU times. playbackcheck.py
 plays through LAV Filters with a redirected registry. It reads the position
 of a moving bar from every presented back buffer and checks order, rate,
-delay, pause, seek, stepping, snapshots and overload. It needs a 60 Hz
-display and an otherwise idle computer. Use
+delay, pause, seek, stepping, snapshots, overload, slow decoding and the
+settings page. It needs a 60 Hz display and an otherwise idle computer. Use
 `../D3D11H264Reference/Playback/regression.py` to compare the output with
 the setting off against an older build.
+
+### Output rate
+
+Measured by playbackcheck.py at 59.997 Hz, without drops or skipped pictures
+for the two rows with interpolation:
+
+| Source | Pictures per second | Shown for 1 refresh | 2 | 3 |
+|---|---|---|---|---|
+| 23.976p, setting off | 23.97 | 0 % | 50.6 % | 49.4 % |
+| 23.976p, setting on | 59.94 | 99.9 % | 0.1 % | 0 % |
+| 29.97p, setting on | 59.94 | 99.9 % | 0.1 % | 0 % |
+
+Doubling 23.976p to 47.95 gave every fourth picture two refreshes.
+
+Before the search range was extended, eight 1080i recordings of live action at 1/3 and 2/3 of 50 ms, mean RGB PSNR:
+blend of both pictures 31.23 dB, component 32.76 dB, the component's picture
+for the other third 29.15 dB. At 1/2 of 33 ms it is 33.22 dB instead of
+32.38 dB for the average. One of the titles is worse than the blend at 1/3
+and 2/3, three are worse than the average at 1/2.
+
+The "torn" measure of artifacts.py, see below, on 22 titles, before the search
+range was extended:
+
+| Titles | 0.2 | 0.4 | 0.5 | 0.6 | 0.8 |
+|---|---|---|---|---|---|
+| 14 animation | 5.68 | 7.10 | 8.99 | 7.20 | 5.59 |
+| 8 live action | 5.89 | 6.88 | 9.46 | 6.83 | 5.80 |
+
+The single pictures are less torn than midpoints, but 23.976p at 60 Hz now
+consists of 80 % generated pictures instead of the 50 % when doubling it.
+
+GPU time in ms on an RTX A4000, each further position costs less because the
+search is not repeated:
+
+| Size | First position with the preparation | Second position |
+|---|---|---|
+| 1440x1080 | 0.42 | 0.13 |
+| 1920x1080 | 0.57 | 0.17 |
+| 3840x2160 | 2.37 | 0.70 |
+
+### Modes of the experiment
+
+modes.py on twelve 1080i recordings that were not used to tune these modes, 90 midpoints each, 29.97 to 59.94. Luma
+PSNR in dB without cuts. "Moving" counts pictures with a visible change,
+"stepped" those where the withheld picture repeats a neighbor, as in
+animation and telecined film.
+
+| Recording | Moving | Stepped | Hold | Average | Adaptive | Temporal | Regional | Tracked |
+|---|---|---|---|---|---|---|---|---|
+| live1 | 90 | 0 | 33.15 | 36.69 | 41.24 | 41.24 | 41.24 | 41.24 |
+| live2 | 90 | 0 | 29.89 | 33.42 | 37.38 | 37.36 | 37.38 | 37.38 |
+| live3 | 90 | 34 | 31.49 | 34.39 | 33.42 | 33.42 | 33.45 | 33.45 |
+| live4 | 0 | 0 | 46.59 | 50.87 | 50.75 | 50.53 | 51.01 | 51.02 |
+| live5 | 0 | 0 | 60.07 | 49.44 | 54.60 | 51.06 | 54.43 | 54.24 |
+| peer | 60 | 2 | 37.92 | 40.46 | 39.04 | 39.05 | 39.10 | 39.11 |
+| film1 | 78 | 68 | 28.25 | 28.77 | 26.67 | 26.93 | 26.40 | 26.42 |
+| anime1 | 52 | 49 | 39.89 | 38.39 | 36.39 | 36.40 | 36.52 | 36.53 |
+| anime2 | 32 | 27 | 34.54 | 33.20 | 31.34 | 32.01 | 31.33 | 31.33 |
+| anime3 | 50 | 50 | 29.22 | 31.93 | 29.38 | 29.28 | 29.63 | 29.67 |
+| anime4 | 44 | 43 | 33.85 | 31.93 | 29.74 | 29.92 | 30.07 | 30.09 |
+| anime5 | 4 | 0 | 44.51 | 46.31 | 44.81 | 44.79 | 44.45 | 44.43 |
+
+Adaptive is clearly better than averaging with smooth camera or object motion
+(live1, live2). It is worse with animation. The pictures from modes.py show
+torn contours where no correct match exists: drawn motion larger than the
+search range, mouths that open or close, and captions that appear or vanish.
+The history of the other modes does not prevent this.
+
+### Failed matches
+
+The renderer therefore compares both pictures again after the motion search
+("compare" and "doubt" in FrameInterpolator.hlsl). If they still differ within
+5x5 blocks of 8x8 pixels, and the motion did not remove most of the original
+difference, this area becomes a blend of both pictures instead of a warp.
+
+The thresholds were chosen with the twelve recordings above and ten
+progressive files. artifacts.py compared the component without and with the
+check on 22 other titles, before the search range was extended, 24 random moving places each. Mean values, dB better
+than the average of both pictures:
+
+| Titles | Between, without | with | Repeated, without | with | Torn, without | with | Withheld picture |
+|---|---|---|---|---|---|---|---|
+| 14 animation | 2.03 | 2.05 | -2.03 | -1.36 | 14.94 | 8.92 | 5.97 |
+| 8 live action | 2.92 | 2.81 | -0.84 | -0.66 | 13.39 | 9.46 | 18.80 |
+
+"Between" are places where the withheld picture shows real motion, "repeated"
+those where it repeats a neighbor. "Torn" measures shapes that neither picture
+contains. It is not zero for withheld pictures, because e.g. the edges of
+moving objects count, too. The failed areas now show a double image. Holding
+the earlier picture if most of the change is doubtful was worse in both dB
+values. The check adds about 0.02 ms to 0.52 ms at 1920x1080 on an RTX A4000.
+
+### Search range
+
+The first search tests all vectors up to 12 pixels at 1/8 of the size
+("searchFirst"), instead of every second one up to 4 pixels.
+With the refinements the range is about 110 instead of 46 pixels. The limits
+of "doubt" are lowered to 40 % for vectors from 24 to 46 pixels on.
+
+Both were chosen with the 22 titles used for the thresholds above, and with
+other places of them that contain large coherent motion. Ranges of 16 and 20
+tore more contours there without a clear gain, and projecting the vectors of
+both pictures to the missing one as additional candidates had no benefit.
+artifacts.py with the previous and the new range on the 22 titles that were
+not used for this, 24 places each:
+
+| Titles | Between, before | after | Repeated, before | after | Torn, before | after |
+|---|---|---|---|---|---|---|
+| 14 animation | 2.07 | 2.70 | -1.34 | -1.43 | 8.99 | 8.69 |
+| 8 live action | 2.81 | 2.83 | -0.66 | -0.91 | 9.46 | 9.48 |
+
+One animation title contributes most of the gain, 0.96 to 6.89 dB. The mean
+of the other 13 is 0.2 dB. At places with large motion in nine of the 22
+titles, the gain over the average rises from 0.35 to 0.70 dB, SSIM over the average
+from 0.051 to 0.073, and torn from 18.4 to 19.6. Drawn motion without an exact
+match still fails. On 1920x1080 the search takes about 0.03 ms longer.
+
+Next steps, in this order, considering that a local video collection is mostly
+23.976p animation, with some 29.97p and 1080i and no HDR:
+
+1. Regional or tracked history, the gain over adaptive is small.
+2. HDR.

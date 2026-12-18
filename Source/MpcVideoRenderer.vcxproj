@@ -209,7 +209,7 @@
   </Target>
   <Target Name="CompileInterpolatorShaders" BeforeTargets="ClCompile"
           Inputs="$(ProjectDir)FrameInterpolator.hlsl;$(MSBuildProjectFullPath)"
-          Outputs="$(IntDir)memc_luma.h;$(IntDir)memc_down.h;$(IntDir)memc_detect.h;$(IntDir)memc_search_first.h;$(IntDir)memc_search.h;$(IntDir)memc_midpoint.h;$(IntDir)memc_synth.h">
+          Outputs="$(IntDir)memc_luma.h;$(IntDir)memc_down.h;$(IntDir)memc_detect.h;$(IntDir)memc_search_first.h;$(IntDir)memc_search.h;$(IntDir)memc_motion.h;$(IntDir)memc_compare.h;$(IntDir)memc_doubt.h;$(IntDir)memc_synth.h">
     <PropertyGroup>
       <MemcFxc>&quot;fxc.exe&quot; /nologo /T cs_5_0 /O3</MemcFxc>
     </PropertyGroup>
@@ -217,9 +217,11 @@
     <Exec Command="$(MemcFxc) /E luma /Vn memc_luma /Fh &quot;$(IntDir)memc_luma.h&quot; FrameInterpolator.hlsl" />
     <Exec Command="$(MemcFxc) /E down /Vn memc_down /Fh &quot;$(IntDir)memc_down.h&quot; FrameInterpolator.hlsl" />
     <Exec Command="$(MemcFxc) /E detect /Vn memc_detect /Fh &quot;$(IntDir)memc_detect.h&quot; FrameInterpolator.hlsl" />
-    <Exec Command="$(MemcFxc) /E search /D FIRST /Vn memc_search_first /Fh &quot;$(IntDir)memc_search_first.h&quot; FrameInterpolator.hlsl" />
+    <Exec Command="$(MemcFxc) /E searchFirst /Vn memc_search_first /Fh &quot;$(IntDir)memc_search_first.h&quot; FrameInterpolator.hlsl" />
     <Exec Command="$(MemcFxc) /E search /Vn memc_search /Fh &quot;$(IntDir)memc_search.h&quot; FrameInterpolator.hlsl" />
-    <Exec Command="$(MemcFxc) /E midpoint /Vn memc_midpoint /Fh &quot;$(IntDir)memc_midpoint.h&quot; FrameInterpolator.hlsl" />
+    <Exec Command="$(MemcFxc) /E motion /Vn memc_motion /Fh &quot;$(IntDir)memc_motion.h&quot; FrameInterpolator.hlsl" />
+    <Exec Command="$(MemcFxc) /E compare /Vn memc_compare /Fh &quot;$(IntDir)memc_compare.h&quot; FrameInterpolator.hlsl" />
+    <Exec Command="$(MemcFxc) /E doubt /Vn memc_doubt /Fh &quot;$(IntDir)memc_doubt.h&quot; FrameInterpolator.hlsl" />
     <Exec Command="$(MemcFxc) /E synth /Vn memc_synth /Fh &quot;$(IntDir)memc_synth.h&quot; FrameInterpolator.hlsl" />
   </Target>
 </Project>

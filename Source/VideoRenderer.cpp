@@ -685,6 +685,31 @@ HRESULT CMpcVideoRenderer::Receive(IMediaSample* pSample)
 	return NOERROR;
 }
 
+HRESULT CMpcVideoRenderer::ShouldDrawSampleNow(IMediaSample* pMediaSample, REFERENCE_TIME* ptrStart, REFERENCE_TIME* ptrEnd)
+{
+	HRESULT hr = __super::ShouldDrawSampleNow(pMediaSample, ptrStart, ptrEnd);
+
+	if (hr == S_FALSE && m_VideoProcessor->IsGeneratedPictureShown()) {
+		CRefTime rtClock;
+		if (SUCCEEDED(StreamTime(rtClock)) && *ptrStart - rtClock > UNITS / 10) {
+			Redraw(); // a longer still has to show the source picture
+		}
+	}
+
+	// The decision to drop a sample is based on its own time. The lead only makes the wait shorter.
+	const REFERENCE_TIME rtLead = m_VideoProcessor->GetSampleLead();
+	if (hr == S_FALSE && rtLead > 0) {
+		*ptrStart -= rtLead;
+
+		CRefTime rtClock;
+		if (SUCCEEDED(StreamTime(rtClock)) && rtClock >= *ptrStart) {
+			hr = S_OK;
+		}
+	}
+
+	return hr;
+}
+
 void CMpcVideoRenderer::UpdateDisplayInfo()
 {
 	const HMONITOR hMonPrimary = MonitorFromPoint(CPoint(0, 0), MONITOR_DEFAULTTOPRIMARY);
@@ -797,7 +822,14 @@ STDMETHODIMP CMpcVideoRenderer::Pause()
 
 	m_filterState = State_Paused;
 
-	return CBaseVideoRenderer2::Pause();
+	HRESULT hr = CBaseVideoRenderer2::Pause();
+
+	CAutoLock cRendererLock(&m_RendererLock);
+	if (m_VideoProcessor->IsGeneratedPictureShown()) {
+		Redraw(); // a still has to show the source picture
+	}
+
+	return hr;
 }
 
 STDMETHODIMP CMpcVideoRenderer::Stop()

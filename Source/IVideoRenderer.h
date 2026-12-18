@@ -161,7 +161,7 @@ struct Settings_t {
 	bool bHdrLocalMeasurePeak;
 	int  iHdrDoviToneMappingType; // 6 = ST 2094-10, 0 = the HDR method
 	int iHdrDisplayMaxNits;
-	bool bFrameInterpolation; // registry only: FrameInterpolation
+	bool bFrameInterpolation;
 
 	Settings_t() {
 		SetDefault();

@@ -6,11 +6,37 @@
 #include "memc_detect.h"
 #include "memc_search_first.h"
 #include "memc_search.h"
-#include "memc_midpoint.h"
+#include "memc_motion.h"
+#include "memc_compare.h"
+#include "memc_doubt.h"
 #include "memc_synth.h"
 
 namespace {
 constexpr UINT Groups(UINT size, UINT group) { return (size + group - 1) / group; }
+}
+
+bool CInterpolationSchedule::SetRates(double refreshRate, double frameRate)
+{
+	if (refreshRate <= 0 || frameRate <= 0) return false;
+
+	// Fast displays get an integer part of their rate, which is as even and takes less time.
+	const double enough = 0.98 * std::max(60.0, 2 * frameRate);
+	const double ratio = refreshRate / std::max(1.0, std::floor(refreshRate / enough)) / frameRate;
+
+	// The simplest fraction shows the most source pictures unchanged. The tolerance covers the factor 1000/1001.
+	int num, den = 0;
+	do {
+		den++;
+		num = (int)std::round(ratio * den);
+	} while (den < 40 && std::abs(num / (ratio * den) - 1) > 0.0015);
+
+	// The frame rate is measured. Keep the fraction while it varies a little, unless a simpler one fits.
+	if (den < m_den || std::abs(m_num / (ratio * m_den) - 1) > 0.005) {
+		m_num = num;
+		m_den = den;
+		Restart();
+	}
+	return m_num > 1.1 * m_den;
 }
 
 HRESULT CFrameInterpolator::Surface::Create(ID3D11Device* device, DXGI_FORMAT format, UINT width, UINT height)
@@ -33,17 +59,21 @@ void CFrameInterpolator::Reset()
 {
 	for (auto& shader : m_shaders) shader.Release();
 	m_linear.Release();
+	m_constants.Release();
 	for (auto& picture : m_pictures) {
 		picture.image.Release();
 		for (auto& level : picture.luma) level = {};
 	}
 	for (auto& level : m_flow) level = {};
 	m_motion = {};
+	m_difference = {};
+	m_doubt = {};
 	m_cut = {};
 	m_resultUAV.Release();
 	m_result.Release();
 	m_status = S_FALSE;
 	m_count = 0;
+	m_searched = false;
 }
 
 HRESULT CFrameInterpolator::Create(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& desc)
@@ -56,7 +86,9 @@ HRESULT CFrameInterpolator::Create(ID3D11Device* device, const D3D11_TEXTURE2D_D
 		{ memc_detect,       sizeof(memc_detect) },
 		{ memc_search_first, sizeof(memc_search_first) },
 		{ memc_search,       sizeof(memc_search) },
-		{ memc_midpoint,     sizeof(memc_midpoint) },
+		{ memc_motion,       sizeof(memc_motion) },
+		{ memc_compare,      sizeof(memc_compare) },
+		{ memc_doubt,        sizeof(memc_doubt) },
 		{ memc_synth,        sizeof(memc_synth) },
 	};
 	HRESULT hr = S_OK;
@@ -71,6 +103,9 @@ HRESULT CFrameInterpolator::Create(ID3D11Device* device, const D3D11_TEXTURE2D_D
 	sampler.ComparisonFunc = D3D11_COMPARISON_NEVER;
 	sampler.MaxLOD = D3D11_FLOAT32_MAX;
 	hr = device->CreateSamplerState(&sampler, &m_linear);
+	if (FAILED(hr)) return hr;
+	const D3D11_BUFFER_DESC constants = { 16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER };
+	hr = device->CreateBuffer(&constants, nullptr, &m_constants);
 	if (FAILED(hr)) return hr;
 
 	for (auto& picture : m_pictures) {
@@ -89,6 +124,10 @@ HRESULT CFrameInterpolator::Create(ID3D11Device* device, const D3D11_TEXTURE2D_D
 		h = (h + 1) / 2;
 	}
 	hr = m_motion.Create(device, DXGI_FORMAT_R16G16B16A16_FLOAT, m_flow[0].w, m_flow[0].h);
+	if (FAILED(hr)) return hr;
+	hr = m_difference.Create(device, DXGI_FORMAT_R16G16B16A16_FLOAT, m_flow[0].w, m_flow[0].h);
+	if (FAILED(hr)) return hr;
+	hr = m_doubt.Create(device, DXGI_FORMAT_R8_UNORM, m_flow[0].w, m_flow[0].h);
 	if (FAILED(hr)) return hr;
 	hr = m_cut.Create(device, DXGI_FORMAT_R8_UNORM, 1, 1);
 	if (FAILED(hr)) return hr;
@@ -118,6 +157,7 @@ void CFrameInterpolator::Run(ID3D11DeviceContext* ctx, int shader, UINT x, UINT 
 	ID3D11UnorderedAccessView* uavs[3] = { luma, vectors, image };
 	ctx->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
 	ctx->CSSetSamplers(0, 1, &m_linear.p);
+	ctx->CSSetConstantBuffers(0, 1, &m_constants.p);
 	ctx->CSSetShader(m_shaders[shader], nullptr, 0);
 	ctx->Dispatch(x, y, 1);
 }
@@ -130,6 +170,8 @@ void CFrameInterpolator::Unbind(ID3D11DeviceContext* ctx)
 	ctx->CSSetShaderResources(0, 6, srvs);
 	ID3D11SamplerState* sampler = nullptr;
 	ctx->CSSetSamplers(0, 1, &sampler);
+	ID3D11Buffer* constants = nullptr;
+	ctx->CSSetConstantBuffers(0, 1, &constants);
 	ctx->CSSetShader(nullptr, nullptr, 0);
 }
 
@@ -148,6 +190,7 @@ HRESULT CFrameInterpolator::Store(ID3D11Device* device, ID3D11DeviceContext* ctx
 	m_latest ^= 1;
 	m_count = std::min(2, m_count + 1);
 	m_time = time;
+	m_searched = false;
 
 	auto& current = m_pictures[m_latest];
 	ctx->CopyResource(current.image.pTexture, picture.pTexture);
@@ -161,7 +204,7 @@ HRESULT CFrameInterpolator::Store(ID3D11Device* device, ID3D11DeviceContext* ctx
 	return S_OK;
 }
 
-HRESULT CFrameInterpolator::Interpolate(ID3D11DeviceContext* ctx, Tex2D_t** ppResult)
+HRESULT CFrameInterpolator::Interpolate(ID3D11DeviceContext* ctx, float position, Tex2D_t** ppResult)
 {
 	*ppResult = nullptr;
 	if (FAILED(m_status)) return m_status;
@@ -169,15 +212,23 @@ HRESULT CFrameInterpolator::Interpolate(ID3D11DeviceContext* ctx, Tex2D_t** ppRe
 
 	const auto& a = m_pictures[m_latest ^ 1];
 	const auto& b = m_pictures[m_latest];
-	const int last = LEVELS - 1;
-	Run(ctx, CS_Detect, 1, 1, { a.luma[last].srv, b.luma[last].srv }, m_cut.uav, nullptr, nullptr);
-	for (int i = last; i >= 0; i--) {
-		Run(ctx, i == last ? CS_SearchFirst : CS_Search, m_flow[i].w, m_flow[i].h,
-			{ a.luma[i].srv, b.luma[i].srv, i == last ? nullptr : m_flow[i + 1].srv.p }, nullptr, m_flow[i].uav, nullptr);
+	if (!m_searched) {
+		const int last = LEVELS - 1;
+		Run(ctx, CS_Detect, 1, 1, { a.luma[last].srv, b.luma[last].srv }, m_cut.uav, nullptr, nullptr);
+		for (int i = last; i >= 0; i--) {
+			Run(ctx, i == last ? CS_SearchFirst : CS_Search, m_flow[i].w, m_flow[i].h,
+				{ a.luma[i].srv, b.luma[i].srv, i == last ? nullptr : m_flow[i + 1].srv.p }, nullptr, m_flow[i].uav, nullptr);
+		}
+		m_searched = true;
 	}
-	Run(ctx, CS_Midpoint, m_motion.w, m_motion.h, { a.luma[0].srv, b.luma[0].srv, m_flow[0].srv }, nullptr, m_motion.uav, nullptr);
+	const float constants[4] = { position };
+	ctx->UpdateSubresource(m_constants, 0, nullptr, constants, 0, 0);
+	Run(ctx, CS_Motion, m_motion.w, m_motion.h, { a.luma[0].srv, b.luma[0].srv, m_flow[0].srv }, nullptr, m_motion.uav, nullptr);
+	Run(ctx, CS_Compare, Groups(m_motion.w, 8), Groups(m_motion.h, 8),
+		{ a.luma[0].srv, b.luma[0].srv, m_motion.srv }, nullptr, m_difference.uav, nullptr);
+	Run(ctx, CS_Doubt, Groups(m_doubt.w, 8), Groups(m_doubt.h, 8), { nullptr, nullptr, m_difference.srv }, m_doubt.uav, nullptr, nullptr);
 	Run(ctx, CS_Synth, Groups(m_result.desc.Width, 16), Groups(m_result.desc.Height, 16),
-		{ nullptr, nullptr, m_motion.srv, m_cut.srv, a.image.pShaderResource, b.image.pShaderResource }, nullptr, nullptr, m_resultUAV);
+		{ m_doubt.srv, nullptr, m_motion.srv, m_cut.srv, a.image.pShaderResource, b.image.pShaderResource }, nullptr, nullptr, m_resultUAV);
 	Unbind(ctx);
 
 	*ppResult = &m_result;

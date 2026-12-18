@@ -4,7 +4,9 @@ python componentcheck.py component.exe memc.exe [recording.ts fraction ...]
 
 memc.exe must be the /DADAPTIVE build with memc.hlsl next to this script. Both programs see the
 same pictures. All scores compare RGB with the withheld picture, so the experiment's NV12 result
-goes through the same conversion as the originals.
+goes through the same conversion as the originals. The experiment does not reject failed matches,
+so the results differ where the component does. The pictures at one and two thirds are checked with
+two withheld pictures in a row.
 """
 from pathlib import Path
 from io import BytesIO
@@ -27,15 +29,16 @@ def to_bgra(picture, w, h):
                           src_color_range="MPEG", dst_color_range="JPEG").to_ndarray()
 
 
-def component(exe, pictures, w, h):
-    """Midpoints as 8-bit RGB, unrounded."""
+def component(exe, pictures, w, h, output=None, positions=(.5,)):
+    """Pictures at the positions between every two pictures as 8-bit RGB, unrounded."""
     with tempfile.TemporaryDirectory(dir=".") as tmp:
         src, dst = Path(tmp) / "in.bgra", Path(tmp) / "out.rgb10"
         with src.open("wb") as f:
             for p in pictures:
                 f.write(p.tobytes())
-        subprocess.run([exe, str(w), str(h), str(src), str(dst)], check=True)
-        packed = np.fromfile(dst, "<u4").reshape(len(pictures) - 1, h, w)
+        subprocess.run([exe, str(w), str(h), str(src), str(dst), *map(str, positions)], check=True, stdout=output)
+        packed = np.fromfile(dst, "<u4").reshape(-1, h, w)
+        assert len(packed) == (len(pictures) - 1) * len(positions)
     for p in packed:
         yield np.stack([p >> 20 & 1023, p >> 10 & 1023, p & 1023], -1).astype("f") * (255 / 1023)
 
@@ -73,6 +76,24 @@ def synthetic(exe):
     blend = np.abs((a.astype("f") + b)[:, :, :3][crop] / 2 - shift(4)[:, :, :3][crop]).mean()
     print(f"translation by 8 pixels: interior MAE {err:.3f}, average of both pictures {blend:.3f}")
     assert err < 1
+    places = .25, .5, .75
+    for n, got in zip((2, 4, 6), component(exe, [a, b], w, h, positions=places)):
+        err = np.abs(got[crop] - shift(n)[:, :, :3][crop].astype("f")).mean()
+        print(f"  at {n / 8:.2f}: interior MAE {err:.3f}")
+        assert err < 1
+    # Long vectors are found with the coarsest level, so the texture has to be visible there.
+    H, W = 544, 960
+    large = np.repeat(np.repeat(rng.integers(40, 215, (H // 16, W // 16, 4), dtype="u1"), 16, 0), 16, 1)
+    inner = np.s_[112:-112, 112:-112]
+    for dx, dy in ((80, 0), (-48, 64), (96, -96)):
+        moved = [np.ascontiguousarray(np.roll(large, (dy * n // 4, dx * n // 4), (0, 1))) for n in range(5)]
+        got = component(exe, [moved[0], moved[4]], W, H, subprocess.DEVNULL, places)
+        err = [np.abs(g[inner] - m[:, :, :3][inner].astype("f")).mean() for g, m in zip(got, moved[1:4])]
+        print(f"translation by {dx}, {dy} pixels: interior MAE " + " ".join(f"{e:.3f}" for e in err))
+        assert max(err) < 1
+    # The cut is between the pictures at 0.4 and at 0.6.
+    for got, want in zip(component(exe, [b, black], w, h, positions=(.2, .4, .6, .8)), (b, b, black, black)):
+        assert np.array_equal(np.rint(got), want[:, :, :3]), "cut"
 
 
 def decode(path, fraction, count=181):
@@ -124,7 +145,22 @@ def recorded(exe, memc, path, fraction):
     print(f"{path.name[:24]} {w}x{h}, {kept.sum()} midpoints without {np.sum(~kept)} cuts: RGB PSNR average {score['average']:.3f}, "
           f"experiment {score['experiment']:.3f}, component {score['component']:.3f}, "
           f"better than average {better}/{kept.sum()}, component vs experiment MAE {np.mean(between):.4f}", flush=True)
+    thirds(exe, rgb, w, h)
     return score
+
+
+def thirds(exe, rgb, w, h):
+    names = "blend", "component", "component at the other third"
+    errors = []
+    results = component(exe, rgb[::3], w, h, positions=(1 / 3, 2 / 3))
+    for i in range(0, len(rgb) - 3, 3):
+        a, first, second, b = (x[:, :, :3].astype("f") for x in rgb[i:i + 4])
+        one, two = np.rint(next(results)), np.rint(next(results))
+        if np.abs(a - b).mean() < 36 * 255 / 219:
+            errors.append([[np.mean((x - first) ** 2), np.mean((y - second) ** 2)]
+                           for x, y in (((2 * a + b) / 3, (a + 2 * b) / 3), (one, two), (two, one))])
+    score = 10 * np.log10(255 ** 2 / np.maximum(np.mean(errors, 0), 1e-12))
+    print("  at 1/3 and 2/3: RGB PSNR " + ", ".join(f"{n} {s[0]:.3f} {s[1]:.3f}" for n, s in zip(names, score)), flush=True)
 
 
 if __name__ == "__main__":

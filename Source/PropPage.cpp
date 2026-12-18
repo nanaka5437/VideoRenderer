@@ -165,6 +165,7 @@ void CVRMainPPage::SetControls()
 	CheckDlgButton(IDC_CHECK15, m_SetsPP.bVBlankBeforePresent ? BST_CHECKED : BST_UNCHECKED);
 	CheckDlgButton(IDC_CHECK13, m_SetsPP.bAdjustPresentTime   ? BST_CHECKED : BST_UNCHECKED);
 	CheckDlgButton(IDC_CHECK16, m_SetsPP.bReinitByDisplay     ? BST_CHECKED : BST_UNCHECKED);
+	CheckDlgButton(IDC_CHECK21, m_SetsPP.bFrameInterpolation  ? BST_CHECKED : BST_UNCHECKED);
 
 	SendDlgItemMessageW(IDC_COMBO6, CB_SETCURSEL, m_SetsPP.iResizeStats, 0);
 
@@ -194,20 +195,21 @@ void CVRMainPPage::EnableControls()
 	}
 	else if (IsWindows10OrGreater()) {
 		const BOOL bEnable = m_SetsPP.bUseD3D11;
-		const bool cnn = bEnable && IsCnnUpscaler(m_SetsPP.iUpscaling);
-		GetDlgItem(IDC_CHECK5).EnableWindow(!cnn);
+		const bool shaders = bEnable && (IsCnnUpscaler(m_SetsPP.iUpscaling) || m_SetsPP.bFrameInterpolation); // VP scaling is not used
+		GetDlgItem(IDC_CHECK5).EnableWindow(!shaders);
 		GetDlgItem(IDC_COMBO10).EnableWindow(bEnable);
 		GetDlgItem(IDC_STATIC5).EnableWindow(bEnable);
 		GetDlgItem(IDC_COMBO7).EnableWindow(bEnable);
 		GetDlgItem(IDC_STATIC6).EnableWindow(bEnable);
 		GetDlgItem(IDC_SLIDER1).EnableWindow(bEnable);
-		GetDlgItem(IDC_STATIC7).EnableWindow(bEnable && !cnn && m_SetsPP.bVPScaling);
-		GetDlgItem(IDC_COMBO8).EnableWindow(bEnable && !cnn && m_SetsPP.bVPScaling);
+		GetDlgItem(IDC_STATIC7).EnableWindow(bEnable && !shaders && m_SetsPP.bVPScaling);
+		GetDlgItem(IDC_COMBO8).EnableWindow(bEnable && !shaders && m_SetsPP.bVPScaling);
 #ifdef _WIN64
 		GetDlgItem(IDC_CHECK19).EnableWindow(bEnable && (m_SetsPP.bHdrPassthrough || m_SetsPP.bHdrLocalToneMapping) && m_SetsPP.iTexFormat != TEXFMT_8INT);
 #endif
 	}
 
+	GetDlgItem(IDC_CHECK21).EnableWindow(m_SetsPP.bUseD3D11);
 	GetDlgItem(IDC_STATIC_SDRTM).EnableWindow(m_SetsPP.bConvertToSdr);
 	GetDlgItem(IDC_COMBO_SDRTM).EnableWindow(m_SetsPP.bConvertToSdr);
 	GetDlgItem(IDC_STATIC8).EnableWindow(m_SetsPP.bConvertToSdr);
@@ -400,6 +402,12 @@ HRESULT CVRMainPPage::OnActivate()
 		L"'Flip' is more efficient, but 'Discard' may work\n"
 		"more correctly in some rare situations.");
 
+	AddHint(IDC_CHECK21,
+		L"Available for Direct3D 11.\n"
+		"Adds motion compensated pictures to progressive SDR video\n"
+		"to match the refresh rate of the display.\n"
+		"Shaders are used for resizing, VP scaling and Super Resolution are off.");
+
 	ApplyDarkMode(m_hWnd); // fork
 	dmlib::setDarkTooltips(m_hHint, static_cast<UINT>(dmlib::ToolTipsType::tooltip));
 
@@ -491,6 +499,12 @@ INT_PTR CVRMainPPage::OnReceiveMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPAR
 			}
 			if (nID == IDC_CHECK16) {
 				m_SetsPP.bReinitByDisplay = IsDlgButtonChecked(IDC_CHECK16) == BST_CHECKED;
+				SetDirty();
+				return (LRESULT)1;
+			}
+			if (nID == IDC_CHECK21) {
+				m_SetsPP.bFrameInterpolation = IsDlgButtonChecked(IDC_CHECK21) == BST_CHECKED;
+				EnableControls();
 				SetDirty();
 				return (LRESULT)1;
 			}

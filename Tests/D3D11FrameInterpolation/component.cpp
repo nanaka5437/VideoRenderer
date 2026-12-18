@@ -1,6 +1,8 @@
 // Runs the renderer's own CFrameInterpolator on raw pictures, without DirectShow.
-// component.exe W H in.bgra out.rgb10   writes one R10G10B10A2 midpoint per pair of consecutive pictures
-// component.exe W H in.bgra             measures GPU time instead
+// component.exe W H in.bgra out.rgb10 [position ...]
+//   writes R10G10B10A2 pictures at these positions (0 to 1, default 0.5) between every two consecutive pictures
+// component.exe W H in.bgra
+//   measures GPU time instead
 // Set D3D_DEBUG to fail on any message of the D3D11 debug layer.
 #include "../../Source/FrameInterpolator.cpp"
 #include <cstdio>
@@ -50,15 +52,69 @@ void save(Tex2D_t &picture, std::ofstream &out)
     ctx->Unmap(staging.pTexture, 0);
 }
 
+// The pictures shown for some pairs of display and source rate, as fraction and as positions of the first ones.
+void checkSchedule()
+{
+    const struct
+    {
+        double refresh, rate;
+        int num, den; // 0: nothing to add
+    } cases[] = {{59.997, 24 / 1.001, 5, 2}, {60, 24 / 1.001, 5, 2},  {60, 24, 5, 2},         {60 / 1.001, 24, 5, 2},
+                 {59.997, 30 / 1.001, 2, 1}, {60, 25, 12, 5},         {60, 50, 6, 5},         {59.94, 60, 0, 0},
+                 {60, 60 / 1.001, 0, 0},     {50, 60, 0, 0},          {48, 24 / 1.001, 2, 1}, {50, 25, 2, 1},
+                 {50, 30 / 1.001, 5, 3},     {72, 24, 3, 1},          {75, 25, 3, 1},         {120, 24 / 1.001, 5, 2},
+                 {120, 60 / 1.001, 2, 1},    {144, 24 / 1.001, 3, 1}, {240, 30, 2, 1},        {0, 24, 0, 0}};
+    for (auto &c : cases)
+    {
+        CInterpolationSchedule s;
+        bool ok = s.SetRates(c.refresh, c.rate) == (c.num != 0);
+        if (c.num)
+        {
+            // The pictures have to be evenly spaced, some of them are source pictures.
+            const int frames = 60 * c.den;
+            ok &= s.Num() == c.num && s.Den() == c.den && s.Next() == c.den;
+            int shown = 0, source = 0;
+            for (int frame = 0; frame < frames; frame++)
+            {
+                for (int position = s.Next(); position <= s.Num(); position += s.Den())
+                {
+                    ok &= frame * s.Num() + position == ++shown * s.Den();
+                    source += position == s.Num();
+                }
+                s.Advance();
+            }
+            ok &= shown == 60 * c.num && source == 60;
+        }
+        if (!ok)
+        {
+            printf("%g Hz, %g fps: wrong schedule %d/%d\n", c.refresh, c.rate, s.Num(), s.Den());
+            throw E_FAIL;
+        }
+    }
+
+    // The measured rate of a file with time stamps in whole milliseconds settles on the simple fraction and stays there.
+    CInterpolationSchedule s;
+    for (int n = 1; n < 400; n++)
+    {
+        const double time = std::round(n * 1001 / 24.) - std::round(std::max(0, n - 300) * 1001 / 24.);
+        s.SetRates(59.997, 1000 * std::min(n, 300) / time);
+        if (n >= 30 && (s.Num() != 5 || s.Den() != 2))
+        {
+            printf("%d frames: wrong schedule %d/%d\n", n, s.Num(), s.Den());
+            throw E_FAIL;
+        }
+    }
+}
+
 void bench(CFrameInterpolator &engine, std::vector<Tex2D_t> &pictures)
 {
-    CComPtr<ID3D11Query> disjoint, stamps[3];
+    CComPtr<ID3D11Query> disjoint, stamps[4];
     D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
     CHECK(device->CreateQuery(&desc, &disjoint));
     desc.Query = D3D11_QUERY_TIMESTAMP;
     for (auto &q : stamps)
         CHECK(device->CreateQuery(&desc, &q));
-    std::vector<double> store, total;
+    std::vector<double> store, total, next;
     for (int i = 0; i < 180; i++)
     {
         Tex2D_t *result = nullptr;
@@ -67,32 +123,43 @@ void bench(CFrameInterpolator &engine, std::vector<Tex2D_t> &pictures)
         CHECK(engine.Store(device, ctx, pictures[i % pictures.size()], i));
         ctx->End(stamps[1]);
         if (i)
-            CHECK(engine.Interpolate(ctx, &result));
+            CHECK(engine.Interpolate(ctx, 0.4f, &result));
         ctx->End(stamps[2]);
+        if (i)
+            CHECK(engine.Interpolate(ctx, 0.8f, &result));
+        ctx->End(stamps[3]);
         ctx->End(disjoint);
         auto info = waitFor<D3D11_QUERY_DATA_TIMESTAMP_DISJOINT>(disjoint);
         if (i < 30 || info.Disjoint)
             continue;
-        UINT64 t[3];
-        for (int k = 0; k < 3; k++)
+        UINT64 t[4];
+        for (int k = 0; k < 4; k++)
             t[k] = waitFor<UINT64>(stamps[k]);
         store.push_back((t[1] - t[0]) * 1000.0 / info.Frequency);
         total.push_back((t[2] - t[0]) * 1000.0 / info.Frequency);
+        next.push_back((t[3] - t[2]) * 1000.0 / info.Frequency);
     }
+    std::sort(next.begin(), next.end());
     std::sort(store.begin(), store.end());
     std::sort(total.begin(), total.end());
-    printf("GPU ms: store %.3f, store + interpolate median %.3f, p95 %.3f, n %zu\n", store[store.size() / 2],
-           total[total.size() / 2], total[total.size() * 95 / 100], total.size());
+    printf("GPU ms: store %.3f, store + interpolate median %.3f, p95 %.3f, second position %.3f, n %zu\n", store[store.size() / 2],
+           total[total.size() / 2], total[total.size() * 95 / 100], next[next.size() / 2], total.size());
 }
 
 int main(int argc, char **argv)
 try
 {
-    if (argc != 4 && argc != 5)
+    if (argc < 4)
     {
-        puts("component W H in.bgra [out.rgb10]");
+        puts("component W H in.bgra [out.rgb10 [position ...]]");
         return 1;
     }
+    checkSchedule();
+    std::vector<float> positions;
+    for (int i = 5; i < argc; i++)
+        positions.push_back((float)atof(argv[i]));
+    if (positions.empty())
+        positions.push_back(0.5f);
     const UINT w = atoi(argv[1]), h = atoi(argv[2]);
     const bool debug = getenv("D3D_DEBUG") != nullptr;
     const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
@@ -103,7 +170,7 @@ try
     CFrameInterpolator engine;
     std::vector<Tex2D_t> pictures;
     std::ofstream out;
-    if (argc == 5)
+    if (argc > 4)
         out.open(argv[4], std::ios::binary);
     int count = 0;
     while (in.read(data.data(), data.size()))
@@ -122,9 +189,12 @@ try
         CHECK(engine.Store(device, ctx, picture, count));
         if (count++)
         {
-            Tex2D_t *result = nullptr;
-            CHECK(engine.Interpolate(ctx, &result));
-            save(*result, out);
+            for (float position : positions)
+            {
+                Tex2D_t *result = nullptr;
+                CHECK(engine.Interpolate(ctx, position, &result));
+                save(*result, out);
+            }
         }
     }
     if (argc == 4)
@@ -134,19 +204,19 @@ try
         bench(engine, pictures);
     }
     else
-        printf("%d pictures, %d midpoints\n", count, count - 1);
+        printf("%d pictures, %d interpolated\n", count, int((count - 1) * positions.size()));
 
-    // A lone picture has no midpoint, and a size change starts over.
+    // Nothing can be interpolated with a lone picture, and a size change starts over.
     Tex2D_t *result = nullptr, other;
     engine.Forget();
-    if (engine.HasPicture() || SUCCEEDED(engine.Interpolate(ctx, &result)) || result)
+    if (engine.HasPicture() || SUCCEEDED(engine.Interpolate(ctx, 0.5f, &result)) || result)
         throw E_FAIL;
     CHECK(other.Create(device, DXGI_FORMAT_R16G16B16A16_FLOAT, 426, 238, Tex2D_DefaultShaderRTarget));
     CHECK(engine.Store(device, ctx, other, 1));
-    if (SUCCEEDED(engine.Interpolate(ctx, &result)) || engine.LatestTime() != 1)
+    if (SUCCEEDED(engine.Interpolate(ctx, 0.5f, &result)) || engine.LatestTime() != 1)
         throw E_FAIL;
     CHECK(engine.Store(device, ctx, other, 2));
-    CHECK(engine.Interpolate(ctx, &result));
+    CHECK(engine.Interpolate(ctx, 0.5f, &result));
     if (result->desc.Width != 426 || result->desc.Height != 238 || result->desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT)
         throw E_FAIL;
 

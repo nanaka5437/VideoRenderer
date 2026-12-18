@@ -2512,8 +2512,12 @@ HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 	const wchar_t* interpolationBypass = GetInterpolationBypass(rtFrameDur);
 	m_strInterpolationBypass = interpolationBypass;
 	if (!interpolationBypass) {
-		return RenderInterpolated(rtStart, rtFrameDur);
+		hr = RenderInterpolated(rtStart, rtFrameDur);
+		const auto& schedule = m_interpolationSchedule;
+		m_rtSampleLead = rtFrameDur * (schedule.Num() - schedule.Next()) / schedule.Num();
+		return hr;
 	}
+	m_rtSampleLead = 0;
 	m_interpolator.Forget();
 
 	// always Render(1) a frame after CopySample()
@@ -2580,9 +2584,10 @@ const wchar_t* CDX11VideoProcessor::GetInterpolationBypass(const REFERENCE_TIME 
 	}
 	const auto& refreshRate = m_pFilter->m_DisplayConfig.refreshRate;
 	if (!refreshRate.Denominator
-			|| 2.0 * UNITS / rtFrameDur > 1.02 * refreshRate.Numerator / refreshRate.Denominator) { // allow 2x30 fps at 59 Hz
+			|| !m_interpolationSchedule.SetRates((double)refreshRate.Numerator / refreshRate.Denominator, (double)UNITS / rtFrameDur)) {
 		return L"refresh rate";
 	}
+	m_interpolationRatio = (float)m_interpolationSchedule.Num() / m_interpolationSchedule.Den();
 	if (m_interpolator.Failed()) {
 		return L"error";
 	}
@@ -2597,29 +2602,41 @@ HRESULT CDX11VideoProcessor::RenderInterpolated(const REFERENCE_TIME rtStart, co
 		m_pFilter->StreamTime(rtClock);
 	}
 
-	const REFERENCE_TIME rtHalfRefresh = m_uHalfRefreshPeriodMs * 10000LL;
-	// CBaseVideoRenderer2 delivers samples 8 ms before their start and drops those that come half a frame after that.
-	const REFERENCE_TIME rtNextSample = rtStart + rtFrameDur - 80000;
-	// The source picture is shown half a frame late, or earlier if drawing is so slow that the next sample would have to wait.
-	const REFERENCE_TIME rtTarget = std::clamp(rtNextSample + rtHalfRefresh - m_rtPictureCost, rtStart, rtStart + rtFrameDur / 2);
+	const REFERENCE_TIME rtEarly = m_uHalfRefreshPeriodMs * 10000LL; // Render() draws this much before the given time
+	auto& schedule = m_interpolationSchedule;
+	const int num = schedule.Num();
+	const int den = schedule.Den();
+	auto PictureTime = [&](const int position) {
+		return rtStart - rtFrameDur * (num - position) / num;
+	};
 
+	bool bInterpolate = false;
 	const REFERENCE_TIME rtInterval = rtStart - m_interpolator.LatestTime();
 	if (m_interpolator.HasPicture() && rtInterval == 0) {
 		// the sample shown during the pause is delivered again when the playback starts
-		m_interpolationStep = INTERP_None;
+		m_bInterpolationStore = false;
 	}
 	else {
-		m_interpolationStep = INTERP_Store;
+		m_bInterpolationStore = true;
 		if (!m_interpolator.HasPicture() || rtInterval < rtFrameDur / 2 || rtInterval > rtFrameDur * 3 / 2) {
 			m_interpolator.Forget(); // the previous picture is not the neighbor of this one
 		}
 		else if (bRunning && !m_pFilter->m_Stepping) {
-			// Leave out the midpoint if drawing both pictures would delay the next sample too much.
-			const REFERENCE_TIME rtReady = std::max(rtClock + m_rtPictureCost, rtTarget - rtHalfRefresh) + m_rtPictureCost;
-			if (rtReady > rtNextSample + rtFrameDur / 4) {
-				m_interpolationSkips++;
-			} else {
-				m_interpolationStep = INTERP_Midpoint;
+			// Show only the source picture if drawing all pictures would delay one of them noticeably. Also if the sample
+			// came too late for the first one, because then the decoder needs the time and the delay would add up.
+			bInterpolate = true;
+			REFERENCE_TIME rtReady = rtClock;
+			REFERENCE_TIME rtTolerance = rtFrameDur * den / num / 2;
+			for (int position = schedule.Next(); position <= num; position += den) {
+				const REFERENCE_TIME rtDue = PictureTime(position) - rtEarly;
+				if (rtReady > rtDue + rtTolerance) {
+					bInterpolate = false;
+				}
+				rtReady = std::max(rtReady + m_rtPictureCost, rtDue);
+				rtTolerance = rtFrameDur * den / num / 4;
+			}
+			if (!bInterpolate) {
+				m_interpolationSkips += (num - 1 - schedule.Next()) / den + 1; // without the source picture
 			}
 		}
 	}
@@ -2632,7 +2649,7 @@ HRESULT CDX11VideoProcessor::RenderInterpolated(const REFERENCE_TIME rtStart, co
 			m_pFilter->StreamTime(rtClock);
 
 			const REFERENCE_TIME rtPaint = m_RenderStats.paintticks * UNITS / GetPreciseTicksPerSecondI();
-			const REFERENCE_TIME rtCost = rtPaint + rtClock - std::max(rtBegin + rtPaint, rtPicture - rtHalfRefresh);
+			const REFERENCE_TIME rtCost = rtPaint + rtClock - std::max(rtBegin + rtPaint, rtPicture - rtEarly);
 			m_rtPictureCost += (std::clamp(rtCost, 0LL, UNITS / 10) - m_rtPictureCost) / 4;
 		}
 
@@ -2646,11 +2663,19 @@ HRESULT CDX11VideoProcessor::RenderInterpolated(const REFERENCE_TIME rtStart, co
 		return hr;
 	};
 
-	if (m_interpolationStep == INTERP_Midpoint) {
-		RenderPicture(rtStart);
+	HRESULT hr = S_OK;
+	if (bInterpolate) {
+		for (int position = schedule.Next(); position <= num; position += den) {
+			m_interpolationPosition = position < num ? (float)position / num : 0;
+			hr = RenderPicture(PictureTime(position));
+		}
+		schedule.Advance();
+	} else {
+		hr = RenderPicture(rtStart);
+		schedule.Restart();
 	}
-	HRESULT hr = RenderPicture(rtTarget);
-	m_interpolationStep = INTERP_None; // if nothing was drawn
+	m_bInterpolationStore = false; // if nothing was drawn
+	m_interpolationPosition = 0;
 
 	return hr;
 }
@@ -3198,6 +3223,7 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 	}
 
 	if (!m_renderRect.IsRectEmpty()) {
+		m_bGeneratedPictureShown = m_interpolationPosition > 0;
 		hr = Process(pBackBuffer, m_srcRect, m_videoRect, m_FieldDrawn == 2);
 	}
 
@@ -3811,7 +3837,8 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 	HRESULT hr = S_OK;
 	m_bDitherUsed = false;
 	m_cnnActive = 0;
-	const InterpolationStep interpolationStep = std::exchange(m_interpolationStep, INTERP_None);
+	const bool interpolationStore = std::exchange(m_bInterpolationStore, false);
+	const float interpolationPosition = std::exchange(m_interpolationPosition, 0.0f);
 	int rotation = m_iRotation;
 
 	CRect rSrc = srcRect;
@@ -3848,12 +3875,14 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 		pInputTexture = &m_TexSrcVideo;
 	}
 
-	if (interpolationStep != INTERP_None && pInputTexture == &m_TexConvertOutput
-			&& SUCCEEDED(m_interpolator.Store(m_pDevice, m_pDeviceContext, m_TexConvertOutput, m_rtStart))
-			&& interpolationStep == INTERP_Midpoint) {
-		Tex2D_t* pMidpoint = nullptr;
-		if (SUCCEEDED(m_interpolator.Interpolate(m_pDeviceContext, &pMidpoint))) {
-			pInputTexture = pMidpoint;
+	if (pInputTexture == &m_TexConvertOutput) {
+		if (interpolationStore) {
+			m_interpolator.Store(m_pDevice, m_pDeviceContext, m_TexConvertOutput, m_rtStart);
+		}
+		Tex2D_t* pInterpolated = nullptr;
+		if (interpolationPosition > 0
+				&& SUCCEEDED(m_interpolator.Interpolate(m_pDeviceContext, interpolationPosition, &pInterpolated))) {
+			pInputTexture = pInterpolated;
 			m_interpolatedFrames++;
 		}
 	}
@@ -4249,7 +4278,7 @@ HRESULT CDX11VideoProcessor::GetVPInfo(std::wstring& str)
 	if (m_bFrameInterpolation) {
 		const wchar_t* bypass = m_strInterpolationBypass.load();
 		str += std::format(L"\nFrame interpolation: {}, frames: {}, skipped: {}",
-			bypass ? std::format(L"off ({})", bypass) : L"on", m_interpolatedFrames.load(), m_interpolationSkips.load());
+			bypass ? std::format(L"off ({})", bypass) : std::format(L"on ({:.4g}x)", m_interpolationRatio.load()), m_interpolatedFrames.load(), m_interpolationSkips.load());
 	}
 	str += std::format(L"\nGraphics adapter: {}", m_strAdapterDescription);
 	str.append(L"\nVideoProcessor  : ");
@@ -4423,6 +4452,7 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 	if (config.bFrameInterpolation != m_bFrameInterpolation) {
 		m_bFrameInterpolation = config.bFrameInterpolation;
 		m_strInterpolationBypass = L"waiting";
+		m_rtSampleLead = 0;
 		m_interpolator.Reset();
 	}
 
@@ -4674,6 +4704,7 @@ void CDX11VideoProcessor::Flush()
 
 	m_rtStart = 0;
 	m_interpolator.Forget();
+	m_bGeneratedPictureShown = false;
 
 	m_DoviExtensionMetadata = {};
 	m_lastDoViDynamicConstantsBuffer = {};
@@ -4991,7 +5022,7 @@ HRESULT CDX11VideoProcessor::DrawStats(ID3D11Texture2D* pRenderTarget)
 	);
 	if (m_bFrameInterpolation) {
 		const wchar_t* bypass = m_strInterpolationBypass.load();
-		str += bypass ? std::format(L", MEMC off ({})", bypass) : std::format(L", MEMC, skipped: {}", m_interpolationSkips.load());
+		str += bypass ? std::format(L", MEMC off ({})", bypass) : std::format(L", MEMC {:.4g}x, skipped: {}", m_interpolationRatio.load(), m_interpolationSkips.load());
 	}
 
 	str.append(m_strStatsInputFmt);
