@@ -1,7 +1,7 @@
 # CNN playback test
 
 Build the Release x64 filter from the solution. The renderer embeds the shaders
-using Windows SDK fxc and shares the three trained headers in the parent test
+using Windows SDK fxc and shares the three trained headers in the Source/CnnModels
 directory. No external weights are needed at runtime.
 
 On the main property page choose D3D11 and Upscaling → CNN Lite, CNN Broadcast
@@ -95,3 +95,25 @@ chart15 8 25.03474 0.81699
 ```
 
 Modes 2, 6, 7 and 8 are Catmull-Rom, Lite, Broadcast and Adaptive respectively.
+
+## Pre-merge regression suite
+
+Build play.cpp as above. In a fresh scratch directory with chart4.ts from chart.py,
+use PyAV with libx265 to create three synthetic Main10 signal variants. They
+exercise transfer flags and bypass behavior, not HDR mastering accuracy.
+Use full paths for the binaries and LAV folder.
+
+```bat
+python "%TEST%\Playback\fixture.py"
+python "%TEST%\Playback\regression.py" play.exe baseline.ax candidate.ax "C:\Program Files (x86)\LAV Filters\x64"
+```
+
+TEST points to Tests\D3D11H264Reference. The baseline should expose the six
+original upscalers. The candidate must expose nine. The test host selects
+D3D9 or D3D11 at filter construction using a process-local HKCU override
+backed by a temporary volatile test key. It verifies the active renderer,
+disables dithering and HDR passthrough, and repaints the swap chain before
+reading the back buffer. The VP test returns to Catmull-Rom after the CNN
+modes to check restoration. The comparison requires identical RGB
+including HLG. Run only on a machine with working D3D9,
+D3D11 and LAV 10-bit decoding. Check the log for P010 (30313050).

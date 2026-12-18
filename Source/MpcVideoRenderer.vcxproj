@@ -62,6 +62,11 @@
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="CnnModels\weights.h" />
+    <ClInclude Include="CnnModels\broadcast.h" />
+    <ClInclude Include="CnnModels\adaptive.h" />
+    <None Include="Cnn.hlsl" />
+    <None Include="CnnCombine.hlsl" />
     <ClCompile Include="..\external\darkmodelib\src\Darkmodelib.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

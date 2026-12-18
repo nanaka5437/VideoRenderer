@@ -10,7 +10,7 @@ from broadcast import dataset
 def lite_model():
     model = nn.Sequential(nn.Linear(25, 16), nn.ReLU(), nn.Linear(16, 12),
                           nn.ReLU(), nn.Linear(12, 4))
-    text = Path(__file__).with_name("weights.h").read_text()
+    text = (Path(__file__).resolve().parents[2] / "Source" / "CnnModels" / "weights.h").read_text()
     values = torch.tensor([float(v) for v in re.findall(r"([-+0-9.]+e[-+0-9]+)f", text)])
     nn.utils.vector_to_parameters(values, model.parameters())
     return model.requires_grad_(False).cuda()

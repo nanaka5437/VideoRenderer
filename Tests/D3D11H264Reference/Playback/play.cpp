@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <versionhelpers.h>
 #include <dshow.h>
+#include <dvdmedia.h>
 #include <d3d9.h>
 #include <atlbase.h>
 #include <string>
@@ -222,12 +223,66 @@ BOOL CALLBACK locate(HWND h, LPARAM)
     return TRUE;
 }
 
+// The renderer selects its backend in the constructor. Redirect only this
+// process while constructing it, without changing the user's MPC VR settings.
+#pragma comment(lib, "advapi32.lib")
+struct TestBackend
+{
+    HKEY root = nullptr;
+    std::wstring path;
+    bool redirected = false;
+    void select(bool d3d11)
+    {
+        path = L"Software\\MpcVR-Regression-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+               std::to_wstring(GetTickCount64());
+        DWORD created = 0;
+        CHECK(HRESULT_FROM_WIN32(RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr,
+                                                 REG_OPTION_VOLATILE, KEY_ALL_ACCESS, nullptr, &root,
+                                                 &created)));
+        if (created != REG_CREATED_NEW_KEY)
+        {
+            RegCloseKey(root);
+            root = nullptr;
+            throw E_FAIL;
+        }
+        HKEY key = nullptr;
+        for (auto sub :
+             {L"Software", L"Software\\MPC-BE Filters", L"Software\\MPC-BE Filters\\MPC Video Renderer"})
+        {
+            CHECK(HRESULT_FROM_WIN32(RegCreateKeyExW(root, sub, 0, nullptr, REG_OPTION_VOLATILE,
+                                                     KEY_SET_VALUE, nullptr, &key, nullptr)));
+            RegCloseKey(key);
+        }
+        DWORD enabled = d3d11;
+        CHECK(HRESULT_FROM_WIN32(RegSetKeyValueW(root, L"Software\\MPC-BE Filters\\MPC Video Renderer",
+                                                 L"UseD3D11", REG_DWORD, &enabled, sizeof(enabled))));
+        CHECK(HRESULT_FROM_WIN32(RegOverridePredefKey(HKEY_CURRENT_USER, root)));
+        redirected = true;
+    }
+    ~TestBackend()
+    {
+        if (redirected)
+            RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
+        if (root)
+        {
+            RegDeleteTreeW(root, nullptr);
+            RegCloseKey(root);
+            RegDeleteKeyW(HKEY_CURRENT_USER, path.c_str());
+        }
+    }
+};
+
 int wmain(int argc, wchar_t **argv)
 try
 {
-    if (argc != 8)
+    const bool regression = argc == 9;
+    const std::wstring suite = regression ? argv[8] : L"";
+    if ((!regression && argc != 8) ||
+        (regression && (wcscmp(argv[6], L"0") || (suite != L"legacy" && suite != L"vp" &&
+                                                  suite != L"bypass" && suite != L"dx9" && suite != L"cnn"))))
     {
-        puts("play renderer.ax LAV-x64-folder file.ts width height seconds prefix");
+        puts(
+            "play renderer.ax LAV-x64-folder file.ts width height seconds prefix [legacy|vp|bypass|dx9|cnn]");
         return 1;
     }
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -244,7 +299,13 @@ try
         create<IBaseFilter>((lav + L"\\LAVSplitter.ax").c_str(), L"{B98D13E7-55DB-4385-A33D-09FD1BA26338}");
     auto dec =
         create<IBaseFilter>((lav + L"\\LAVVideo.ax").c_str(), L"{EE30215D-164F-4A92-A4EB-9D4C13390F9F}");
-    auto ren = create<IBaseFilter>(argv[1], L"{71F080AA-8661-4093-B15E-4F6903E77D0A}");
+    CComPtr<IBaseFilter> ren;
+    {
+        TestBackend backend;
+        if (regression)
+            backend.select(suite != L"dx9");
+        ren = create<IBaseFilter>(argv[1], L"{71F080AA-8661-4093-B15E-4F6903E77D0A}");
+    }
     CHECK(graph->AddFilter(src, L"LAV Source"));
     CHECK(graph->AddFilter(dec, L"LAV Video"));
     CHECK(graph->AddFilter(ren, L"MPC VR"));
@@ -261,7 +322,13 @@ try
     CHECK(file->Load(argv[3], nullptr));
     CHECK(window->put_Owner((OAHWND)wnd));
     Settings_t cfg;
-    cfg.bVPScaling = seconds < 0;
+    cfg.bVPScaling = seconds < 0 || suite == L"vp";
+    if (regression)
+    {
+        cfg.bUseD3D11 = suite != L"dx9";
+        cfg.bHdrPassthrough = false;
+        cfg.bUseDither = false;
+    }
     cfg.bExclusiveFS = false;
     cfg.iHdrToggleDisplay = 0;
     vr->SetSettings(cfg);
@@ -283,7 +350,8 @@ try
     RECT rc{0, 0, 900, 700};
     CHECK(page->Activate(wnd, &rc, FALSE));
     EnumChildWindows(wnd, locate, 0);
-    if (!combo || SendMessage(combo, CB_GETCOUNT, 0, 0) != 9)
+    const int available = combo ? int(SendMessage(combo, CB_GETCOUNT, 0, 0)) : 0;
+    if (available != 9 && !(regression && available == 6 && suite != L"cnn" && suite != L"bypass"))
         throw E_FAIL;
     auto select = [&](int mode) {
         wchar_t name[128]{};
@@ -320,12 +388,58 @@ try
     CHECK(seek->SetPositions(&target, AM_SEEKING_AbsolutePositioning, nullptr, AM_SEEKING_NoPositioning));
     pump(650);
     // Force a paused repaint for the baseline too (same deinterlacing field).
-    select(6);
+    if (regression)
+    {
+        std::wstring details;
+        CHECK(vr->GetVideoProcessorInfo(details));
+        printf("%ls\n", details.c_str());
+        if (details.find(suite == L"dx9" ? L"DirectX 9" : L"DirectX 11") != 0)
+            throw E_FAIL;
+        CComPtr<IEnumPins> pins;
+        CHECK(ren->EnumPins(&pins));
+        CComPtr<IPin> pin;
+        while (pins->Next(1, &pin, nullptr) == S_OK)
+        {
+            AM_MEDIA_TYPE mt{};
+            if (SUCCEEDED(pin->ConnectionMediaType(&mt)))
+            {
+                printf("renderer input %08lx", mt.subtype.Data1);
+                if (mt.formattype == FORMAT_VideoInfo2 && mt.cbFormat >= sizeof(VIDEOINFOHEADER2))
+                    printf(" flags=%08lx", reinterpret_cast<VIDEOINFOHEADER2 *>(mt.pbFormat)->dwControlFlags);
+                puts("");
+                CoTaskMemFree(mt.pbFormat);
+                if (mt.pUnk)
+                    mt.pUnk->Release();
+            }
+            pin.Release();
+        }
+    }
+    std::vector<int> modes = {2, 6, 7, 8};
+    if (suite == L"legacy" || suite == L"dx9")
+    {
+        modes = {0, 1, 2, 3, 4, 5};
+        if (suite == L"dx9" && available == 9)
+            modes.insert(modes.end(), {6, 7, 8});
+    }
+    if (suite == L"vp")
+        modes = available == 9 ? std::vector<int>{2, 6, 7, 8, 2} : std::vector<int>{2};
+    select(regression ? 1 : 6);
     pump(120);
-    for (int mode : {2, 6, 7, 8})
+    unsigned previous = 0;
+    for (int mode : modes)
     {
         select(mode);
         pump(120);
+        // DX9 captures a swap-chain back buffer. Repaint the entire queue
+        // with the selected mode before comparing paused frames.
+        if (regression)
+        {
+            for (int n = 0; n < 4; ++n)
+            {
+                vr->SetSettings(cfg);
+                pump(30);
+            }
+        }
         void *dib = nullptr;
         unsigned size = 0;
         CHECK(ex->Flt_GetBin("displayedImage", &dib, &size));
@@ -337,7 +451,13 @@ try
         if (!std::ofstream(path.c_str(), std::ios::binary).write((char *)dib, size))
             throw E_FAIL;
         LocalFree(dib);
-        info();
+        if (available == 9 && suite != L"dx9")
+        {
+            auto count = info().first;
+            if (regression && ((count != previous) != (mode >= 6 && (suite == L"cnn" || suite == L"vp"))))
+                throw E_FAIL;
+            previous = count;
+        }
     }
     if (seconds != 0)
     {

@@ -130,7 +130,7 @@ including scheduling stalls. Treat the results as system-specific.
 
 ## Single-dispatch x2 residual CNN
 
-Build upscale.cpp as above with the checked-in weights.h. The benchmark still
+Build upscale.cpp as above with the checked-in Source/CnnModels/weights.h. The benchmark still
 creates a D3D11 H.264 decoder for the shared test harness. Neither timed
 shader submits any video decode operations. Run `upscale.exe --cnn` for
 6-tap then CNN and `upscale.exe --cnn-reverse` for the opposite order.
@@ -161,7 +161,7 @@ python "%TEST%\quality.py" score
 
 This writes q*.lr and q*.sr in the current directory. The two GPU methods
 consume identical inputs. For optional retraining, run train.py on CUDA in
-a scratch directory, replace weights.h with the generated header and rebuild.
+a scratch directory, replace Source/CnnModels/weights.h with the generated header and rebuild.
 Adam uses random 5x5 patches from ThemeA-C (img20-31) at native and 60%
 scale, Gaussian sigma 0.7/0.85/1.0 then even-coordinate decimation.
 Training is stochastic and exact weights may vary by environment.
@@ -226,7 +226,7 @@ Use completed MPEG-2 video transport streams on disk. In an empty scratch
 directory with upscale.exe, set TEST to the test directory. The Python
 scripts use PyAV 19, NumPy, Pillow, SciPy and CUDA PyTorch. Only run the
 training step to replace the bundled model. It writes broadcast.h in the
-current directory. Copy it to TEST and rebuild before testing new weights.
+current directory. Copy it to Source/CnnModels and rebuild before testing new weights.
 
 ```bat
 python "%TEST%\broadcast.py" a.ts b.ts c.ts d.ts e.ts f.ts
@@ -323,7 +323,7 @@ give 1681 total, excluding 3 padding floats. No inter-frame state is used.
 
 Train with the same six recordings as Broadcast using
 `python "%TEST%\adaptive.py" a.ts b.ts c.ts d.ts e.ts f.ts`. This writes
-adaptive.h in the working directory. Rebuild with that header if retraining.
+adaptive.h in the working directory. Copy the new header into Source/CnnModels before rebuilding.
 For each training clip add four examples with sigma 0.85 and no extra
 compression to the previous 16 compressed examples (600 images total).
 Use 9000 Adam steps with a smoothed absolute plus squared error loss.

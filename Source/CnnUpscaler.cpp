@@ -7,9 +7,9 @@
 #include "cnn_combine.h"
 
 namespace {
-#include "../Tests/D3D11H264Reference/weights.h"
-#include "../Tests/D3D11H264Reference/broadcast.h"
-#include "../Tests/D3D11H264Reference/adaptive.h"
+#include "CnnModels/weights.h"
+#include "CnnModels/broadcast.h"
+#include "CnnModels/adaptive.h"
 static_assert(sizeof(weights)==168*16 && sizeof(broadcastWeights)==623*16 && sizeof(adaptiveWeights)==253*16);
 }
 

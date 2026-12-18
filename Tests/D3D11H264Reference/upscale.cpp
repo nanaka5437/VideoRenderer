@@ -1,7 +1,7 @@
 #include "H264Probe.h"
-#include "weights.h"
-#include "broadcast.h"
-#include "adaptive.h"
+#include "../../Source/CnnModels/weights.h"
+#include "../../Source/CnnModels/broadcast.h"
+#include "../../Source/CnnModels/adaptive.h"
 #include <cmath>
 static_assert(std::size(adaptiveWeights) == 1012);
 static_assert(std::size(broadcastWeights) == 2492);
