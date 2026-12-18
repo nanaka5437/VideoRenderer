@@ -3,6 +3,7 @@
 //   writes R10G10B10A2 pictures at these positions (0 to 1, default 0.5) between every two consecutive pictures
 // component.exe W H in.bgra
 //   measures GPU time instead
+// With "pq" before W the input is R10G10B10A2 with PQ transfer function.
 // Set D3D_DEBUG to fail on any message of the D3D11 debug layer.
 #include "../../Source/FrameInterpolator.cpp"
 #include <cstdio>
@@ -106,7 +107,7 @@ void checkSchedule()
     }
 }
 
-void bench(CFrameInterpolator &engine, std::vector<Tex2D_t> &pictures)
+void bench(CFrameInterpolator &engine, std::vector<Tex2D_t> &pictures, bool pq)
 {
     CComPtr<ID3D11Query> disjoint, stamps[4];
     D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
@@ -120,7 +121,7 @@ void bench(CFrameInterpolator &engine, std::vector<Tex2D_t> &pictures)
         Tex2D_t *result = nullptr;
         ctx->Begin(disjoint);
         ctx->End(stamps[0]);
-        CHECK(engine.Store(device, ctx, pictures[i % pictures.size()], i));
+        CHECK(engine.Store(device, ctx, pictures[i % pictures.size()], i, pq));
         ctx->End(stamps[1]);
         if (i)
             CHECK(engine.Interpolate(ctx, 0.4f, &result));
@@ -149,9 +150,12 @@ void bench(CFrameInterpolator &engine, std::vector<Tex2D_t> &pictures)
 int main(int argc, char **argv)
 try
 {
+    const bool pq = argc > 1 && !strcmp(argv[1], "pq");
+    if (pq)
+        argc--, argv++;
     if (argc < 4)
     {
-        puts("component W H in.bgra [out.rgb10 [position ...]]");
+        puts("component [pq] W H in [out.rgb10 [position ...]]");
         return 1;
     }
     checkSchedule();
@@ -177,7 +181,7 @@ try
     {
         // The renderer hands over render targets, so use the same kind of texture.
         Tex2D_t picture;
-        CHECK(picture.Create(device, DXGI_FORMAT_B8G8R8A8_UNORM, w, h, Tex2D_DefaultShaderRTarget));
+        CHECK(picture.Create(device, pq ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM, w, h, Tex2D_DefaultShaderRTarget));
         ctx->UpdateSubresource(picture.pTexture, 0, nullptr, data.data(), 4 * w, 0);
         if (argc == 4)
         {
@@ -186,7 +190,7 @@ try
                 break;
             continue;
         }
-        CHECK(engine.Store(device, ctx, picture, count));
+        CHECK(engine.Store(device, ctx, picture, count, pq));
         if (count++)
         {
             for (float position : positions)
@@ -201,21 +205,24 @@ try
     {
         if (pictures.empty())
             throw E_INVALIDARG;
-        bench(engine, pictures);
+        bench(engine, pictures, pq);
     }
     else
         printf("%d pictures, %d interpolated\n", count, int((count - 1) * positions.size()));
 
-    // Nothing can be interpolated with a lone picture, and a size change starts over.
+    // Nothing can be interpolated with a lone picture, and a change of the size or the transfer function starts over.
     Tex2D_t *result = nullptr, other;
     engine.Forget();
     if (engine.HasPicture() || SUCCEEDED(engine.Interpolate(ctx, 0.5f, &result)) || result)
         throw E_FAIL;
     CHECK(other.Create(device, DXGI_FORMAT_R16G16B16A16_FLOAT, 426, 238, Tex2D_DefaultShaderRTarget));
-    CHECK(engine.Store(device, ctx, other, 1));
+    CHECK(engine.Store(device, ctx, other, 1, pq));
     if (SUCCEEDED(engine.Interpolate(ctx, 0.5f, &result)) || engine.LatestTime() != 1)
         throw E_FAIL;
-    CHECK(engine.Store(device, ctx, other, 2));
+    CHECK(engine.Store(device, ctx, other, 2, !pq));
+    if (SUCCEEDED(engine.Interpolate(ctx, 0.5f, &result)))
+        throw E_FAIL;
+    CHECK(engine.Store(device, ctx, other, 3, !pq));
     CHECK(engine.Interpolate(ctx, 0.5f, &result));
     if (result->desc.Width != 426 || result->desc.Height != 238 || result->desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT)
         throw E_FAIL;

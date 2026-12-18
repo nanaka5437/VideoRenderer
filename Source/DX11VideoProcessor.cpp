@@ -380,11 +380,16 @@ HRESULT CDX11VideoProcessor::TextureResizeShader(
 	return hr;
 }
 
-// CNN upscaling and frame interpolation need the converted picture in its original size.
-static bool UseVPScaling(const Settings_t& config)
+// CNN upscaling needs the converted picture in its original size.
+static bool AllowVPScaling(const Settings_t& config)
 {
-	return config.bVPScaling && !IsCnnUpscaler(config.iUpscaling) && !config.bFrameInterpolation;
+	return config.bVPScaling && !IsCnnUpscaler(config.iUpscaling);
 }
+
+// Frame interpolation needs the original size, too, but not every video can be interpolated. The scaling method changes after
+// a few samples at the start, and later only if it would be the other one for longer. Some streams mix interlaced and progressive samples.
+static constexpr int VPSCALING_START_DELAY = 3;
+static constexpr int VPSCALING_DELAY = 48;
 
 // CDX11VideoProcessor
 
@@ -397,7 +402,9 @@ CDX11VideoProcessor::CDX11VideoProcessor(CMpcVideoRenderer* pFilter, const Setti
 	m_VPFormats            = config.VPFmts;
 	m_iVPDeinterlacing     = config.iVPDeinterlacing;
 	m_bDeintDouble         = config.bDeintDouble;
-	m_bVPScaling           = UseVPScaling(config);
+	m_bVPScalingAllowed    = AllowVPScaling(config);
+	m_bVPScaling           = m_bVPScalingAllowed && !config.bFrameInterpolation;
+	m_iVPScalingDelay      = VPSCALING_START_DELAY;
 	m_bFrameInterpolation  = config.bFrameInterpolation;
 	m_iVPSuperRes          = config.iVPSuperRes;
 	m_bVPRTXVideoHDR       = config.bVPRTXVideoHDR;
@@ -1093,6 +1100,9 @@ HRESULT CDX11VideoProcessor::MeasureHdrPeak(const Tex2D_t& tex, const CRect& rec
 	float frameTime = m_rtAvgTimePerFrame > 0 ? static_cast<float>(m_rtAvgTimePerFrame) / 10000000.0f : 1.0f / 24.0f;
 	if (m_bDeintDouble && m_bInterlaced && m_D3D11VP.IsReady()) {
 		frameTime *= 0.5f; // two Render() calls per source frame
+	}
+	if (!m_strInterpolationBypass.load()) {
+		frameTime /= m_interpolationRatio;
 	}
 	frameTime = std::clamp(frameTime, 1.0f / 120.0f, 0.1f);
 
@@ -2305,6 +2315,16 @@ BOOL CDX11VideoProcessor::InitMediaType(const CMediaType* pmt)
 	return FALSE;
 }
 
+void CDX11VideoProcessor::UpdateSuperRes(const int cdepth)
+{
+	int superRes = SUPERRES_Disable;
+	if (m_bVPScaling && !(m_bACMEnabled && !m_bVPUseRTXVideoHDR && cdepth == 8 && m_InternalTexFmt != DXGI_FORMAT_B8G8R8A8_UNORM)) {
+		superRes = m_iVPSuperRes;
+	}
+
+	m_bVPUseSuperRes = (m_D3D11VP.SetSuperRes(superRes) == S_OK);
+}
+
 HRESULT CDX11VideoProcessor::InitializeD3D11VP(const FmtConvParams_t& params, const UINT width, const UINT height, const CMediaType* pmt)
 {
 	if (!m_D3D11VP.IsVideoDeviceOk()) {
@@ -2335,12 +2355,7 @@ HRESULT CDX11VideoProcessor::InitializeD3D11VP(const FmtConvParams_t& params, co
 	auto rtxHDR = m_bVPRTXVideoHDR && m_bHdrPassthroughSupport && (m_bHdrPassthrough || m_bHdrLocalToneMapping) && m_iTexFormat != TEXFMT_8INT && !SourceIsHDR();
 	m_bVPUseRTXVideoHDR = (m_D3D11VP.SetRTXVideoHDR(rtxHDR) == S_OK);
 
-	int superRes = SUPERRES_Disable;
-	if (m_bVPScaling && !(m_bACMEnabled && !m_bVPUseRTXVideoHDR && params.CDepth == 8 && m_InternalTexFmt != DXGI_FORMAT_B8G8R8A8_UNORM)) {
-		superRes = m_iVPSuperRes;
-	}
-
-	m_bVPUseSuperRes = (m_D3D11VP.SetSuperRes(superRes) == S_OK);
+	UpdateSuperRes(params.CDepth);
 
 	if (m_hWnd && ((m_bVPUseRTXVideoHDR && !m_pDXGISwapChain4)
 			|| (!m_bVPUseRTXVideoHDR && m_pDXGISwapChain4 && !SourceIsHDR()))) {
@@ -2510,6 +2525,21 @@ HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 	}
 
 	const wchar_t* interpolationBypass = GetInterpolationBypass(rtFrameDur);
+	if (m_bFrameInterpolation && m_bVPScalingAllowed) {
+		const bool bVPScaling = interpolationBypass != nullptr;
+		if (bVPScaling == m_bVPScaling) {
+			m_iVPScalingDelay = VPSCALING_DELAY;
+		}
+		else if (--m_iVPScalingDelay <= 0) {
+			m_iVPScalingDelay = VPSCALING_DELAY;
+			m_bVPScaling = bVPScaling;
+			UpdateSuperRes(m_srcParams.CDepth);
+			UpdateTexures();
+		}
+		if (m_bVPScaling && !interpolationBypass) {
+			interpolationBypass = L"waiting";
+		}
+	}
 	m_strInterpolationBypass = interpolationBypass;
 	if (!interpolationBypass) {
 		hr = RenderInterpolated(rtStart, rtFrameDur);
@@ -2573,8 +2603,8 @@ const wchar_t* CDX11VideoProcessor::GetInterpolationBypass(const REFERENCE_TIME 
 	if (!m_D3D11VP.IsReady() && !m_PSConvColorData.bEnable) {
 		return L"source format"; // the source is used without conversion
 	}
-	if (SourceIsHDR() || m_bVPUseRTXVideoHDR) {
-		return L"HDR";
+	if (m_pPSHDR10ToneMapping && m_DoviExtensionMetadata.L1.present) {
+		return L"Dolby Vision tone mapping"; // each picture would need its own metadata
 	}
 	if (m_SampleFormat != D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE) {
 		return L"interlaced";
@@ -2592,6 +2622,20 @@ const wchar_t* CDX11VideoProcessor::GetInterpolationBypass(const REFERENCE_TIME 
 		return L"error";
 	}
 	return nullptr;
+}
+
+// Returns whether m_TexConvertOutput has PQ transfer function. Otherwise it has a gamma curve or HLG, which is similar to one.
+bool CDX11VideoProcessor::IsConvertOutputPQ()
+{
+	if (m_D3D11VP.IsReady()) {
+		return m_bVPUseRTXVideoHDR || m_srcExFmt.VideoTransferFunction == MFVideoTransFunc_2084;
+	}
+	// see UpdateConvertColorShader()
+	const bool bHdrOutput = m_bHdrPassthroughSupport && (m_bHdrPassthrough || m_bHdrLocalToneMapping);
+	if (!SourceIsHDR() || (m_bConvertToSdr && !bHdrOutput)) {
+		return false;
+	}
+	return bHdrOutput || m_Dovi.bValid || m_srcExFmt.VideoTransferFunction == MFVideoTransFunc_2084;
 }
 
 HRESULT CDX11VideoProcessor::RenderInterpolated(const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur)
@@ -3877,7 +3921,7 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 
 	if (pInputTexture == &m_TexConvertOutput) {
 		if (interpolationStore) {
-			m_interpolator.Store(m_pDevice, m_pDeviceContext, m_TexConvertOutput, m_rtStart);
+			m_interpolator.Store(m_pDevice, m_pDeviceContext, m_TexConvertOutput, m_rtStart, IsConvertOutputPQ());
 		}
 		Tex2D_t* pInterpolated = nullptr;
 		if (interpolationPosition > 0
@@ -4454,9 +4498,12 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 		m_strInterpolationBypass = L"waiting";
 		m_rtSampleLead = 0;
 		m_interpolator.Reset();
+		m_iVPScalingDelay = VPSCALING_START_DELAY;
 	}
 
-	const bool vpScaling = UseVPScaling(config);
+	// With frame interpolation ProcessSample() switches it on if nothing can be interpolated.
+	m_bVPScalingAllowed = AllowVPScaling(config);
+	const bool vpScaling = m_bVPScalingAllowed && (m_bVPScaling || !m_bFrameInterpolation);
 	if (vpScaling != m_bVPScaling) {
 		m_bVPScaling = vpScaling;
 		changeTextures = true;

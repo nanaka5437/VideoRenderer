@@ -57,12 +57,14 @@ class CFrameInterpolator
 	CComPtr<ID3D11UnorderedAccessView> m_resultUAV;
 
 	HRESULT  m_status = S_FALSE; // S_FALSE until created, a failure is kept until Reset()
+	bool     m_pq     = false;   // the pictures have PQ transfer function
 	int      m_latest = 0;
 	int      m_count  = 0;
 	bool     m_searched = false; // m_flow and m_cut belong to the last two pictures
 	REFERENCE_TIME m_time = 0;
 
 	HRESULT Create(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& desc);
+	void SetConstants(ID3D11DeviceContext* ctx, float position);
 	void Run(ID3D11DeviceContext* ctx, int shader, UINT x, UINT y,
 			 std::initializer_list<ID3D11ShaderResourceView*> inputs,
 			 ID3D11UnorderedAccessView* luma, ID3D11UnorderedAccessView* vectors, ID3D11UnorderedAccessView* image);
@@ -79,8 +81,8 @@ public:
 	// Stream time of the latest picture.
 	REFERENCE_TIME LatestTime() const { return m_time; }
 
-	// Copies the next picture and prepares its luma pyramid.
-	HRESULT Store(ID3D11Device* device, ID3D11DeviceContext* ctx, const Tex2D_t& picture, REFERENCE_TIME time);
+	// Copies the next picture and prepares its luma pyramid. "pq" tells whether it has PQ transfer function or a gamma curve.
+	HRESULT Store(ID3D11Device* device, ID3D11DeviceContext* ctx, const Tex2D_t& picture, REFERENCE_TIME time, bool pq);
 	// Returns the picture at a position between the last two stored ones, 0 = earlier, 1 = later. It is valid until the next call.
 	// Further pictures between the same two take less time than the first one.
 	HRESULT Interpolate(ID3D11DeviceContext* ctx, float position, Tex2D_t** ppResult);

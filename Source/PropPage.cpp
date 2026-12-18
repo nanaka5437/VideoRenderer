@@ -195,7 +195,7 @@ void CVRMainPPage::EnableControls()
 	}
 	else if (IsWindows10OrGreater()) {
 		const BOOL bEnable = m_SetsPP.bUseD3D11;
-		const bool shaders = bEnable && (IsCnnUpscaler(m_SetsPP.iUpscaling) || m_SetsPP.bFrameInterpolation); // VP scaling is not used
+		const bool shaders = bEnable && IsCnnUpscaler(m_SetsPP.iUpscaling); // VP scaling is not used
 		GetDlgItem(IDC_CHECK5).EnableWindow(!shaders);
 		GetDlgItem(IDC_COMBO10).EnableWindow(bEnable);
 		GetDlgItem(IDC_STATIC5).EnableWindow(bEnable);
@@ -404,9 +404,9 @@ HRESULT CVRMainPPage::OnActivate()
 
 	AddHint(IDC_CHECK21,
 		L"Available for Direct3D 11.\n"
-		"Adds motion compensated pictures to progressive SDR video\n"
+		"Adds motion compensated pictures to progressive video\n"
 		"to match the refresh rate of the display.\n"
-		"Shaders are used for resizing, VP scaling and Super Resolution are off.");
+		"Shaders resize such videos instead of VP scaling and Super Resolution.");
 
 	ApplyDarkMode(m_hWnd); // fork
 	dmlib::setDarkTooltips(m_hHint, static_cast<UINT>(dmlib::ToolTipsType::tooltip));
@@ -504,7 +504,6 @@ INT_PTR CVRMainPPage::OnReceiveMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPAR
 			}
 			if (nID == IDC_CHECK21) {
 				m_SetsPP.bFrameInterpolation = IsDlgButtonChecked(IDC_CHECK21) == BST_CHECKED;
-				EnableControls();
 				SetDirty();
 				return (LRESULT)1;
 			}

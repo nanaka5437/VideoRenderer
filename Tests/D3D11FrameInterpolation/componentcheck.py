@@ -29,14 +29,14 @@ def to_bgra(picture, w, h):
                           src_color_range="MPEG", dst_color_range="JPEG").to_ndarray()
 
 
-def component(exe, pictures, w, h, output=None, positions=(.5,)):
-    """Pictures at the positions between every two pictures as 8-bit RGB, unrounded."""
+def component(exe, pictures, w, h, output=None, positions=(.5,), pq=False):
+    """Pictures at the positions between every two pictures as 8-bit BGR, unrounded. With pq the input is R10G10B10A2."""
     with tempfile.TemporaryDirectory(dir=".") as tmp:
         src, dst = Path(tmp) / "in.bgra", Path(tmp) / "out.rgb10"
         with src.open("wb") as f:
             for p in pictures:
                 f.write(p.tobytes())
-        subprocess.run([exe, str(w), str(h), str(src), str(dst), *map(str, positions)], check=True, stdout=output)
+        subprocess.run([exe, *["pq"][:pq], str(w), str(h), str(src), str(dst), *map(str, positions)], check=True, stdout=output)
         packed = np.fromfile(dst, "<u4").reshape(-1, h, w)
         assert len(packed) == (len(pictures) - 1) * len(positions)
     for p in packed:
@@ -94,6 +94,46 @@ def synthetic(exe):
     # The cut is between the pictures at 0.4 and at 0.6.
     for got, want in zip(component(exe, [b, black], w, h, positions=(.2, .4, .6, .8)), (b, b, black, black)):
         assert np.array_equal(np.rint(got), want[:, :, :3]), "cut"
+
+
+def pq_code(nits):
+    y = (np.asarray(nits) / 10000) ** .1593017578125
+    return np.rint(((.8359375 + 18.8515625 * y) / (1 + 18.6875 * y)) ** 78.84375 * 1023).astype("<u4")
+
+
+def synthetic_pq(exe):
+    h, w = 544, 960
+    rng = np.random.default_rng(4321)
+
+    def texture(low, high, size=16):
+        codes = pq_code(np.exp(rng.uniform(np.log(low), np.log(high), (3, h // size, w // size))))
+        r, g, b = np.repeat(np.repeat(codes, size, 1), size, 2)
+        return 3 << 30 | b << 20 | g << 10 | r
+
+    def bgr(p):
+        return np.stack([p >> 20 & 1023, p >> 10 & 1023, p & 1023], -1).astype("f") * (255 / 1023)
+
+    inner = np.s_[112:-112, 112:-112]
+    # The second one is brighter than SDR white everywhere, like sunlit clouds. More contrast would count as a cut.
+    for low, high in ((20, 200), (400, 1000)):
+        base = texture(low, high)
+        for dx, dy in ((8, 0), (80, 0), (-48, 64)):
+            moved = [np.ascontiguousarray(np.roll(base, (dy * n // 4, dx * n // 4), (0, 1))) for n in range(5)]
+            got = component(exe, [moved[0], moved[4]], w, h, subprocess.DEVNULL, (.25, .5, .75), True)
+            err = [np.abs(g[inner] - bgr(m)[inner]).mean() for g, m in zip(got, moved[1:4])]
+            print(f"PQ {low} to {high} nits, translation by {dx}, {dy} pixels: interior MAE " + " ".join(f"{e:.3f}" for e in err))
+            assert max(err) < 1
+    still, black = texture(.01, 10000), np.full((h, w), 3 << 30, "<u4")
+    got = list(component(exe, [still, still, black], w, h, subprocess.DEVNULL, (.4, .6), True))
+    for g, want in zip(got, (still, still, still, black)):
+        assert np.abs(g - bgr(want)).max() < .26, "still or cut"  # one step of 10 bits
+    # A fade is blended like gamma codes. The mean of two PQ codes would be darker.
+    a, b = (np.full((h, w), pq_code(n) * 0x100401 | 3 << 30, "<u4") for n in (80, 120))
+    got = next(component(exe, [a, b], w, h, subprocess.DEVNULL, (.5,), True))
+    nits = np.interp(got.mean() * 1023 / 255, pq_code(np.arange(1, 400)), np.arange(1, 400))
+    want = ((80 ** (1 / 2.2) + 120 ** (1 / 2.2)) / 2) ** 2.2
+    print(f"PQ blend of 80 and 120 nits: {nits:.1f} nits, gamma {want:.1f}")
+    assert abs(nits / want - 1) < .02
 
 
 def decode(path, fraction, count=181):
@@ -166,5 +206,6 @@ def thirds(exe, rgb, w, h):
 if __name__ == "__main__":
     exe, memc = (str(Path(p).resolve()) for p in sys.argv[1:3])
     synthetic(exe)
+    synthetic_pq(exe)
     for path, fraction in zip(sys.argv[3::2], sys.argv[4::2]):
         recorded(exe, memc, Path(path), float(fraction))

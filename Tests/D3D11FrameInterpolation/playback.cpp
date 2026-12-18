@@ -4,6 +4,7 @@
 //   run pause stop    graph state                  wait=MS             keep running
 //   seek=PERCENT      of the duration              step                one frame
 //   dib=FILE          displayedImage               snapshot=FILE       GetCurrentImage
+//   hdr=0|1 rtx=0|1   passthrough, RTX Video HDR   superres=N          Super Resolution
 //   delay=MS          extra time per Present()     upstream=MS         extra time before every sample
 //   trace=FILE        write and clear the records  page=FILE           switch on in the settings page
 //   info              statistics                   registry            check loading and saving
@@ -310,11 +311,11 @@ void settingsPage(const wchar_t *module, IBaseFilter *renderer, IVideoRenderer *
     };
     EXPECT(!current() && !IsDlgButtonChecked(dialog, IDC_CHECK21) && page->IsPageDirty() == S_FALSE && enabled(IDC_CHECK5));
     click(IDC_CHECK21);
-    EXPECT(page->IsPageDirty() == S_OK && !current() && !enabled(IDC_CHECK5) && !enabled(IDC_COMBO8));
+    EXPECT(page->IsPageDirty() == S_OK && !current() && enabled(IDC_CHECK5)); // VP scaling is for videos without interpolation
     click(IDC_CHECK1); // Direct3D 9
-    EXPECT(!enabled(IDC_CHECK21) && enabled(IDC_CHECK5));
+    EXPECT(!enabled(IDC_CHECK21));
     click(IDC_CHECK1);
-    EXPECT(enabled(IDC_CHECK21) && !enabled(IDC_CHECK5));
+    EXPECT(enabled(IDC_CHECK21));
     CHECK(page->Apply());
     EXPECT(current() && stored() == 1);
     pump(200);
@@ -459,6 +460,21 @@ try
         else if (command == L"stats")
         {
             cfg.bShowStats = number != 0;
+            vr->SetSettings(cfg);
+        }
+        else if (command == L"hdr")
+        {
+            cfg.bHdrPassthrough = number != 0;
+            vr->SetSettings(cfg);
+        }
+        else if (command == L"rtx")
+        {
+            cfg.bVPRTXVideoHDR = number != 0;
+            vr->SetSettings(cfg);
+        }
+        else if (command == L"superres")
+        {
+            cfg.iVPSuperRes = number;
             vr->SetSettings(cfg);
         }
         else if (command == L"upscaling")

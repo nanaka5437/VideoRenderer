@@ -87,6 +87,8 @@ private:
 	std::atomic<const wchar_t*> m_strInterpolationBypass{L"waiting"}; // nullptr if the current sample qualifies
 	std::atomic<REFERENCE_TIME> m_rtSampleLead{0};
 	std::atomic<float> m_interpolationRatio{0};
+	bool m_bVPScalingAllowed = false; // by the settings. m_bVPScaling is off while pictures are interpolated.
+	int m_iVPScalingDelay = 0;        // number of samples until it changes
 	std::atomic<unsigned> m_interpolatedFrames{0};
 	std::atomic<unsigned> m_interpolationSkips{0};
 	Tex2D_t m_TexResize;        // for intermediate result of two-pass resize
@@ -371,6 +373,8 @@ public:
 	bool IsGeneratedPictureShown() override { return m_bGeneratedPictureShown; }
 	HRESULT CopySample(IMediaSample* pSample);
 	const wchar_t* GetInterpolationBypass(const REFERENCE_TIME rtFrameDur);
+	bool IsConvertOutputPQ();
+	void UpdateSuperRes(const int cdepth);
 	HRESULT RenderInterpolated(const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur);
 	// Render: 1 - render first fied or progressive frame, 2 - render second fied, 0 or other - forced repeat of render.
 	HRESULT Render(int field, const REFERENCE_TIME frameStartTime) override;

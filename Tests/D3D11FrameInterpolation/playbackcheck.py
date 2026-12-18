@@ -5,6 +5,7 @@ python playbackcheck.py playback.exe renderer.ax LAV-x64-folder
 A bright bar moves 8 of 1280 pixels per source frame, so its position in a back buffer tells which
 point in time the picture shows: whole numbers are source frames, the others are generated pictures.
 Needs a display of about 60 Hz that is switched on. Do not use the computer during the timing tests.
+The tests with RTX Video HDR and passthrough need HDR switched on, "superres" an adapter with Super Resolution.
 """
 from fractions import Fraction
 from pathlib import Path
@@ -15,6 +16,7 @@ import av
 import numpy as np
 
 W, H, STEP, BAR, FIRST, PERIOD = 1280, 720, 8, 48, 100, 130
+HDR = "hdr=1", "rtx=1"
 FILM, TV, FAST = Fraction(24000, 1001), Fraction(30000, 1001), Fraction(60000, 1001)
 
 
@@ -88,12 +90,18 @@ def position(data):
     return (data["center"] * W - FIRST - BAR / 2) / STEP
 
 
+def blended(data):
+    """Pictures that show the bar twice. That is right where it jumps back, because there is no motion to follow."""
+    return np.sqrt(12 * data["variance"]) * W > 2 * BAR
+
+
 def steps(data):
     """Advance between consecutive pictures in source frames, without the jump back of the bar."""
     p = position(data)
     d = (np.diff(p) + PERIOD / 2) % PERIOD - PERIOD / 2
     ok = (np.abs(p[1:] - PERIOD / 2) < PERIOD / 2 - 3) & (np.abs(p[:-1] - PERIOD / 2) < PERIOD / 2 - 3)
-    return d[ok]
+    wide = blended(data)
+    return d[ok & ~wide[1:] & ~wide[:-1]]
 
 
 def rate(data):
@@ -133,6 +141,7 @@ def report(label, data, step=.5):
           f"whole {np.mean(np.abs(d - 1) < .1):.1%}, repeated {np.mean(np.abs(d) < .1):.1%}, "
           f"backwards {np.sum(d < -.1)}, refreshes per picture "
           + ", ".join(f"{k}: {np.mean(r == k):.1%}" for k in np.unique(r)), flush=True)
+    assert np.mean(blended(data)) < .02
     return even
 
 
@@ -179,13 +188,14 @@ def rates():
 
 
 def bypasses():
-    for source, reason in (("p60.ts", "refresh rate"), ("i30.ts", "interlaced"), ("hdr.ts", "HDR")):
+    for source, reason in (("p60.ts", "refresh rate"), ("i30.ts", "interlaced")):
         text = play(source, "on", "run", "wait=2500", "info")
         print(source, line(text, "Frame interpolation"))
         assert f"off ({reason})" in text and "frames: 0" in text
-    text = play("sdr10.ts", "on", "run", "wait=2500", "info")
-    print("sdr10.ts", line(text, "Frame interpolation"))
-    assert "Frame interpolation: on" in text
+    for source in ("sdr10.ts", "hdr.ts"):
+        text = play(source, "on", "run", "wait=2500", "info")
+        print(source, line(text, "Frame interpolation"))
+        assert "Frame interpolation: on" in text
 
 
 def stills():
@@ -200,7 +210,48 @@ def stills():
                 assert a.std() > 2 and np.array_equal(a, b), (scaling, size, name)
             a, b = capture("memc.dib"), capture("memc1.dib")
             assert not np.array_equal(a, b)
+    # An HDR swap chain has more buffers, displayedImage returns an older one.
+    for name, switch in (("plain", "off"), ("memc", "on")):
+        play("p30.ts", "vp=0", *HDR, switch, "pause", "seek=40", f"snapshot={name}.snap", *["step"] * 8, f"dib={name}.dib")
+    for name in ("{0}.snap", "{0}.dib"):
+        a, b = capture(name.format("plain")), capture(name.format("memc"))
+        assert a.std() > 2 and np.array_equal(a, b), ("RTX Video HDR", name)
     print("paused, stepped and snapshot pictures are identical to playback without interpolation")
+
+
+def superres():
+    # The video processor scales while nothing can be interpolated, and shaders do it otherwise.
+    for source, scaler in (("i30.ts", 1), ("p24.ts", 0)):
+        for name, commands in (("memc", ("vp=1", "on")), ("vp", ("vp=1", "off")), ("shader", ("vp=0", "off"))):
+            play(source, "superres=3", *commands, "run", "wait=1500", "pause", "seek=40", f"dib={name}.dib", size=(1920, 1080))
+        memc, vp, shader = (capture(f"{n}.dib").astype(int) for n in ("memc", "vp", "shader"))
+        assert np.abs(vp - shader).max() > 4
+        assert np.abs(memc - (vp if scaler else shader)).max() <= 1, source  # Super Resolution varies by 1
+    # Switching in both directions during playback, without the long delay.
+    text = play("p24.ts", "vp=1", "superres=3", "run", "wait=1500", "on", "wait=700", "trace=warm.csv", "wait=2000", "trace=on.csv",
+                "info", "off", "wait=1000", "info")
+    assert report("switched on with VP scaling", trace("on.csv"), .4) > .95
+    print("scaled by the video processor if interlaced, by shaders if interpolated")
+
+
+def hdr():
+    for name, source, fps, step, options in (("RTX Video HDR", "p24.ts", 24000 / 1001, .4, HDR), ("RTX Video HDR", "p30.ts", 30000 / 1001, .5, HDR),
+                                             ("HDR10 passthrough", "hdr.ts", 30000 / 1001, .5, ("hdr=1",)),
+                                             ("HDR10 to SDR", "hdr.ts", 30000 / 1001, .5, ("hdr=0",))):
+        text = play(source, *options, "run", "wait=1500", "trace=warm.csv", "wait=1500", "trace=off.csv", "on", "wait=1000",
+                    "trace=warm.csv", "wait=2500", "trace=on.csv", "info", "pause", "dib=hdr.dib")
+        off, on = trace("off.csv"), trace("on.csv")
+        white = capture("hdr.dib").max()
+        assert (white < 200) == (options == HDR), "is HDR switched on?"  # SDR white becomes about 0.64
+        assert report(f"{name}, {source}", on, step) > .95 and np.sum(steps(on) < -.1) == 0
+        p = position(on)
+        whole, inside = np.abs(p - np.rint(p)) < .1, (p > 3) & (p < PERIOD - 3)
+        widths = [np.sqrt(12 * np.median(on["variance"][inside & m])) * W for m in (whole, ~whole)]
+        delay = later(on, off, fps)
+        print(f"bar width: source {widths[0]:.2f}, generated {widths[1]:.2f}, brightest code {white}, source pictures {delay:.1f} ms later")
+        print(line(text, "Frame interpolation"), "/", line(text, "drawn "))
+        assert abs(widths[0] - widths[1]) < .5 and abs(delay) < 2
+    slowed("delay", 20, "p24.ts", 24000 / 1001, .4, HDR)
 
 
 def transitions():
@@ -271,9 +322,9 @@ def source_share(data, fps):
     return np.sum(np.abs(p - np.rint(p)) < .1) / (seconds * fps)
 
 
-def slowed(where, delay, source="p30.ts", fps=30000 / 1001, step=.5):
+def slowed(where, delay, source="p30.ts", fps=30000 / 1001, step=.5, options=()):
     measure = "wait=1500", "trace=warm.csv", "wait=4000"
-    text = play(source, "vp=0", "run", "wait=2000", f"{where}={delay}", *measure, "trace=off.csv", "info",
+    text = play(source, "vp=0", *options, "run", "wait=2000", f"{where}={delay}", *measure, "trace=off.csv", "info",
                 "on", *measure, "trace=slow.csv", "info", f"{where}=0", *measure, "trace=back.csv")
     off, slow = trace("off.csv"), trace("slow.csv")
     report(f"{source} {where} {delay} ms", slow, step)
@@ -291,7 +342,8 @@ def slowed(where, delay, source="p30.ts", fps=30000 / 1001, step=.5):
 
 if __name__ == "__main__":
     PLAYBACK, RENDERER, LAV = (str(Path(p).resolve()) for p in sys.argv[1:4])
-    wanted = sys.argv[4:] or ["registry", "bypasses", "stills", "page", "transitions", "holds", "rates", "timing", "overload", "upstream"]
+    wanted = sys.argv[4:] or ["registry", "bypasses", "stills", "superres", "page", "transitions", "holds", "rates", "timing", "hdr",
+                             "overload", "upstream"]
     make_clips()
     for name in wanted:
         print("==", name, flush=True)

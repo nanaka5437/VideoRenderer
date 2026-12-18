@@ -13,6 +13,11 @@
 
 namespace {
 constexpr UINT Groups(UINT size, UINT group) { return (size + group - 1) / group; }
+
+// Maps PQ codes to the range of SDR pictures. SDR white is at 366 nits like in the output of RTX Video HDR.
+constexpr float PQ_SCALE = 2.4f;
+// 1.0 in the luma textures, enough for 10000 nits.
+constexpr float PQ_LUMA_STEPS = 600;
 }
 
 bool CInterpolationSchedule::SetRates(double refreshRate, double frameRate)
@@ -115,7 +120,7 @@ HRESULT CFrameInterpolator::Create(ID3D11Device* device, const D3D11_TEXTURE2D_D
 	UINT w = desc.Width, h = desc.Height;
 	for (int i = 0; i < LEVELS; i++) {
 		for (auto& picture : m_pictures) {
-			hr = picture.luma[i].Create(device, DXGI_FORMAT_R8_UNORM, w, h);
+			hr = picture.luma[i].Create(device, m_pq ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM, w, h);
 			if (FAILED(hr)) return hr;
 		}
 		hr = m_flow[i].Create(device, DXGI_FORMAT_R16G16B16A16_FLOAT, Groups(w, 8), Groups(h, 8));
@@ -175,13 +180,20 @@ void CFrameInterpolator::Unbind(ID3D11DeviceContext* ctx)
 	ctx->CSSetShader(nullptr, nullptr, 0);
 }
 
-HRESULT CFrameInterpolator::Store(ID3D11Device* device, ID3D11DeviceContext* ctx, const Tex2D_t& picture, REFERENCE_TIME time)
+void CFrameInterpolator::SetConstants(ID3D11DeviceContext* ctx, float position)
+{
+	const float constants[4] = { position, m_pq ? PQ_SCALE : 0, m_pq ? PQ_LUMA_STEPS : 255 };
+	ctx->UpdateSubresource(m_constants, 0, nullptr, constants, 0, 0);
+}
+
+HRESULT CFrameInterpolator::Store(ID3D11Device* device, ID3D11DeviceContext* ctx, const Tex2D_t& picture, REFERENCE_TIME time, bool pq)
 {
 	const auto& desc = m_pictures[0].image.desc;
-	if (m_status == S_OK && (desc.Width != picture.desc.Width || desc.Height != picture.desc.Height || desc.Format != picture.desc.Format)) {
+	if (m_status == S_OK && (desc.Width != picture.desc.Width || desc.Height != picture.desc.Height || desc.Format != picture.desc.Format || m_pq != pq)) {
 		Reset();
 	}
 	if (m_status == S_FALSE) {
+		m_pq = pq;
 		m_status = Create(device, picture.desc);
 		DLogIf(FAILED(m_status), L"CFrameInterpolator::Create() failed with error {}", HR2Str(m_status));
 	}
@@ -195,6 +207,7 @@ HRESULT CFrameInterpolator::Store(ID3D11Device* device, ID3D11DeviceContext* ctx
 	auto& current = m_pictures[m_latest];
 	ctx->CopyResource(current.image.pTexture, picture.pTexture);
 	auto& luma = current.luma;
+	SetConstants(ctx, 0);
 	Run(ctx, CS_Luma, Groups(luma[0].w, 16), Groups(luma[0].h, 16),
 		{ nullptr, nullptr, nullptr, nullptr, current.image.pShaderResource }, luma[0].uav, nullptr, nullptr);
 	for (int i = 1; i < LEVELS; i++) {
@@ -212,6 +225,7 @@ HRESULT CFrameInterpolator::Interpolate(ID3D11DeviceContext* ctx, float position
 
 	const auto& a = m_pictures[m_latest ^ 1];
 	const auto& b = m_pictures[m_latest];
+	SetConstants(ctx, position);
 	if (!m_searched) {
 		const int last = LEVELS - 1;
 		Run(ctx, CS_Detect, 1, 1, { a.luma[last].srv, b.luma[last].srv }, m_cut.uav, nullptr, nullptr);
@@ -221,8 +235,6 @@ HRESULT CFrameInterpolator::Interpolate(ID3D11DeviceContext* ctx, float position
 		}
 		m_searched = true;
 	}
-	const float constants[4] = { position };
-	ctx->UpdateSubresource(m_constants, 0, nullptr, constants, 0, 0);
 	Run(ctx, CS_Motion, m_motion.w, m_motion.h, { a.luma[0].srv, b.luma[0].srv, m_flow[0].srv }, nullptr, m_motion.uav, nullptr);
 	Run(ctx, CS_Compare, Groups(m_motion.w, 8), Groups(m_motion.h, 8),
 		{ a.luma[0].srv, b.luma[0].srv, m_motion.srv }, nullptr, m_difference.uav, nullptr);

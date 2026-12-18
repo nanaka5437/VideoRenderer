@@ -13,7 +13,9 @@ SamplerState linearClamp   : register(s0);
 
 cbuffer Constants : register(b0)
 {
-	float position; // of the missing picture, from 0 = earlier to 1 = later picture
+	float position;  // of the missing picture, from 0 = earlier to 1 = later picture
+	float pqScale;   // for pictures with PQ transfer function, otherwise 0
+	float lumaSteps; // number of 8-bit steps that 1.0 stands for in the luma textures
 };
 
 RWTexture2D<float>  lumaOut  : register(u0);
@@ -22,14 +24,25 @@ RWTexture2D<float4> imageOut : register(u2);
 
 static const float3 lumaWeights = { 0.2126, 0.7152, 0.0722 };
 
-// The thresholds below were tuned on limited range 8-bit luma, so keep that scale.
+// All thresholds were tuned on SDR pictures, and blending PQ codes is too dark. The square of a PQ code is close to a gamma code.
+float3 toGamma(float3 x)
+{
+	return pqScale > 0 ? pqScale * x * x : x;
+}
+
+float3 fromGamma(float3 x)
+{
+	return pqScale > 0 ? sqrt(x / pqScale) : x;
+}
+
+// Limited range luma in 8-bit steps. PQ highlights exceed the SDR range.
 [numthreads(16, 16, 1)]
 void luma(uint3 id : SV_DispatchThreadID)
 {
 	uint w, h;
 	imageA.GetDimensions(w, h);
 	if (any(id.xy >= uint2(w, h))) return;
-	lumaOut[id.xy] = (16 + 219 * dot(imageA[id.xy].rgb, lumaWeights)) / 255;
+	lumaOut[id.xy] = (16 + 219 * dot(toGamma(imageA[id.xy].rgb), lumaWeights)) / lumaSteps;
 }
 
 [numthreads(16, 16, 1)]
@@ -54,7 +67,7 @@ void detect(uint3 id : SV_DispatchThreadID, uint i : SV_GroupIndex)
 		if (i < n) changes[i] += changes[i + n];
 		GroupMemoryBarrierWithGroupSync();
 	}
-	if (i == 0) lumaOut[uint2(0, 0)] = (changes[0] * 255 > 36 * 256) ? 1.0 : 0.0;
+	if (i == 0) lumaOut[uint2(0, 0)] = (changes[0] * lumaSteps > 36 * 256) ? 1.0 : 0.0;
 }
 
 groupshared float2 costs[32];
@@ -106,7 +119,7 @@ void searchFirst(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
 			float2 q = p[k] + v * inv;
 			err += abs(refs[k] - float2(lumaB.SampleLevel(linearClamp, q, 0), lumaA.SampleLevel(linearClamp, q, 0)));
 		}
-		err = err * (255.0 / 16) + (abs(v.x) + abs(v.y)) * 0.145;
+		err = err * (lumaSteps / 16) + (abs(v.x) + abs(v.y)) * 0.145;
 		if (err.x < best.x) {
 			best.x = err.x;
 			choice.xy = v;
@@ -149,7 +162,7 @@ void search(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
 		                  refB - lumaA.SampleLevel(linearClamp, p + v.zw * inv, 0)));
 	}
 	float4 penalty = abs(v - seed) * 0.11 + abs(v) * 0.035;
-	costs[i] = err * (255.0 / 16) + penalty.xz + penalty.yw;
+	costs[i] = err * (lumaSteps / 16) + penalty.xz + penalty.yw;
 	choices[i] = v;
 	reduce(i, 32);
 	if (i == 0) vectors[block.xy] = choices[0];
@@ -188,7 +201,7 @@ void motion(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
 		err += abs(lumaA.SampleLevel(linearClamp, (p - position * d) * inv, 0)
 		         - lumaB.SampleLevel(linearClamp, (p + (1 - position) * d) * inv, 0));
 	}
-	costs[i] = err * (255.0 / 16) + 0.09 * length(d - seed) + 0.03 * length(d);
+	costs[i] = err * (lumaSteps / 16) + 0.09 * length(d - seed) + 0.03 * length(d);
 	choices[i] = d.xyxy;
 	reduce(i, 16);
 	if (i == 0) {
@@ -232,7 +245,7 @@ void compare(uint3 id : SV_DispatchThreadID)
 		float stayed = lumaA[q] - lumaB[q];
 		sum += float2(moved * moved, stayed * stayed);
 	}
-	vectors[id.xy] = float4(sum * (255.0 * 255.0 / 16), flow[id.xy].w, 0);
+	vectors[id.xy] = float4(sum * (lumaSteps * lumaSteps / 16), flow[id.xy].w, 0);
 }
 
 // Drawings that change, objects that appear or vanish and motion beyond the search range have no correct match. The pictures
@@ -276,8 +289,10 @@ void synth(uint3 id : SV_DispatchThreadID)
 	float2 inv = 1.0 / float2(w, h);
 	float2 p = id.xy + 0.5;
 	float4 m = readFlow(p, float2(gw, gh));
-	float3 warpA = imageA.SampleLevel(linearClamp, (p - position * m.xy) * inv, 0).rgb;
-	float3 warpB = imageB.SampleLevel(linearClamp, (p + (1 - position) * m.xy) * inv, 0).rgb;
+	float3 warpA = toGamma(imageA.SampleLevel(linearClamp, (p - position * m.xy) * inv, 0).rgb);
+	float3 warpB = toGamma(imageB.SampleLevel(linearClamp, (p + (1 - position) * m.xy) * inv, 0).rgb);
+	origA = toGamma(origA);
+	origB = toGamma(origB);
 	float moved = difference(warpA, warpB);
 	float stayed = difference(origA, origB);
 	// Avoid moving stationary detail and reduce errors near occlusions.
@@ -289,5 +304,5 @@ void synth(uint3 id : SV_DispatchThreadID)
 	float edge = smoothstep(8, 38, stayed) * agreement;
 	trust *= lerp(m.z, 1, edge) * local * lerp(0.45, 1.0, agreement);
 	trust *= 1 - lumaA.SampleLevel(linearClamp, p / (8 * float2(gw, gh)), 0);
-	imageOut[id.xy] = float4(lerp(lerp(origA, origB, position), lerp(warpA, warpB, position), trust), 1);
+	imageOut[id.xy] = float4(fromGamma(lerp(lerp(origA, origB, position), lerp(warpA, warpB, position), trust)), 1);
 }

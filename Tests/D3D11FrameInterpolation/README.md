@@ -356,11 +356,11 @@ of the medians. The two timing protocols are not interchangeable.
 `Source/FrameInterpolator.*` is the /DADAPTIVE algorithm without any history
 and with a check for failed matches, see below. It is applied to the converted
 RGB picture before scaling and subtitles. It is off
-by default. Switch on "Frame interpolation (SDR)" in the settings, stored
+by default. Switch on "Frame interpolation" in the settings, stored
 as the DWORD `FrameInterpolation` under
 `HKCU\Software\MPC-BE Filters\MPC Video Renderer`.
 
-Progressive SDR sources are shown on D3D11 with one picture per refresh if
+Progressive sources are shown on D3D11 with one picture per refresh if
 the display refreshes at least 1.1 times as often. The rate is a simple
 fraction of the source rate, chosen by CInterpolationSchedule:
 
@@ -382,8 +382,13 @@ Other sources are shown as before, with the reason in the statistics.
 Pictures after a seek or a gap and pictures shown while paused or stepping
 are source pictures. If the playback pauses at a generated picture, or if
 the next sample is more than 0.1 seconds away, the source picture replaces
-it. D3D11 video processor scaling, including Super Resolution, is not used
-while the setting is on, even if nothing is interpolated.
+it.
+
+Interpolation needs the picture in its original size, so shaders do the scaling
+then. D3D11 video processor scaling, including Super Resolution, is used while
+nothing can be interpolated, e.g. with interlaced sources. The renderer switches
+after 3 samples at the start and after 48 samples in a row later, so that a
+short change does not switch the scaling back and forth.
 
 All pictures are shown at the time of their position, so the source pictures
 among them keep their presentation time. Samples are requested early enough
@@ -413,11 +418,13 @@ python %TEST%\artifacts.py old-component.exe component.exe sheet.png movie.mp4 r
 
 componentcheck.py compares both implementations with withheld pictures and
 checks the positions 1/3 and 2/3 of the component. component.exe also tests
-the schedule. Without an output file it prints GPU times. playbackcheck.py
+the schedule. Without an output file it prints GPU times, and after `pq` it reads
+R10G10B10A2 pictures with PQ transfer function. playbackcheck.py
 plays through LAV Filters with a redirected registry. It reads the position
 of a moving bar from every presented back buffer and checks order, rate,
 delay, pause, seek, stepping, snapshots, overload, slow decoding and the
-settings page. It needs a 60 Hz display and an otherwise idle computer. Use
+settings page. It needs a 60 Hz display, HDR switched on in Windows, an adapter
+with RTX Video HDR and Super Resolution, and an otherwise idle computer. Use
 `../D3D11H264Reference/Playback/regression.py` to compare the output with
 the setting off against an older build.
 
@@ -537,8 +544,34 @@ titles, the gain over the average rises from 0.35 to 0.70 dB, SSIM over the aver
 from 0.051 to 0.073, and torn from 18.4 to 19.6. Drawn motion without an exact
 match still fails. On 1920x1080 the search takes about 0.03 ms longer.
 
-Next steps, in this order, considering that a local video collection is mostly
-23.976p animation, with some 29.97p and 1080i and no HDR:
+### HDR
 
-1. Regional or tracked history, the gain over adaptive is small.
-2. HDR.
+HDR10 and the output of RTX Video HDR are PQ codes at this point. Equal steps
+of PQ are not equally visible to the search and its thresholds, which were
+chosen for gamma codes. 2.4 times the square of a PQ code is close to the gamma
+code that RTX Video HDR started from, so the shaders use that for the luma and
+for blending, and convert the result back. The luma pyramid has 16 bits instead
+of 8 for PQ and reaches 10000 nits. HLG is used like gamma. Dolby Vision is not
+interpolated if the L1 metadata controls the tone mapping.
+
+The same places of ten titles, 6 each, as SDR, after RTX Video HDR, and as a
+simulated HDR10 master with highlights up to 1015 nits. Some of these titles
+were also used to choose the thresholds. All compared as gamma luma with the
+withheld picture, dB and SSIM better than the average of both pictures:
+
+| Input | Between | SSIM | Torn |
+|---|---|---|---|
+| SDR | 2.69 | 0.031 | 9.47 |
+| RTX Video HDR | 2.76 | 0.030 | 9.24 |
+| RTX Video HDR, PQ codes used like gamma | 2.76 | 0.024 | 15.03 |
+| Simulated HDR10 | 2.37 | 0.034 | 12.67 |
+| Simulated HDR10, PQ codes used like gamma | 2.94 | 0.031 | 27.48 |
+
+playbackcheck.py shows 23.976p and 29.97p with RTX Video HDR, and 29.97p HDR10
+with passthrough and converted to SDR, at the rate of the display without drops.
+
+No real HDR10 master was available for this, and HLG and Dolby Vision were not
+played. PQ adds about 0.04 ms to the 0.59 ms for the first position at
+1920x1080 on an RTX A4000.
+
+The next step is regional or tracked history, the gain over adaptive is small.
