@@ -291,7 +291,7 @@ public:
 		return m_srcExFmt;
 	};
 
-	virtual void SetPGSSubtitles(bool bPGSSubtitles) = 0;
+	void SetPGSSubtitles(bool bPGSSubtitles);
 
 protected:
 	// source is PQ

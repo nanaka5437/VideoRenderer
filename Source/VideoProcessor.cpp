@@ -49,6 +49,12 @@ void CVideoProcessor::GetAspectRatio(long& aspectX, long& aspectY) const
 	}
 }
 
+void CVideoProcessor::SetPGSSubtitles(bool bPGSSubtitles)
+{
+	CAutoLock cRendererLock(&m_pFilter->m_RendererLock);
+	m_bPGSSubtitles = bPGSSubtitles;
+}
+
 void CVideoProcessor::SetShowStats(bool value)
 {
 	m_bShowStats = value;

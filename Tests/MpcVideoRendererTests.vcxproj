@@ -1,0 +1,81 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Fork addition: unit and contract tests, built and run by .github/workflows/test.yml.
+  Not part of MpcVideoRenderer.sln (kept apart so upstream merges don't conflict).
+  Build after the renderer (it links BaseClasses.lib and loads MpcVideoRenderer(64).ax):
+    msbuild Tests\MpcVideoRendererTests.vcxproj /p:Configuration=Release /p:Platform=x64 /p:SolutionDir=<repo>\
+-->
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{6B0C2F7E-3D1A-4B8E-9C55-2A7F1E4D9B31}</ProjectGuid>
+    <RootNamespace>MpcVideoRendererTests</RootNamespace>
+    <Keyword>Win32Proj</Keyword>
+    <ProjectName>MpcVideoRendererTests</ProjectName>
+    <SolutionDir Condition="'$(SolutionDir)'=='' Or '$(SolutionDir)'=='*Undefined*'">$(MSBuildThisFileDirectory)..\</SolutionDir>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <Import Project="$(SolutionDir)\platform.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseOfMfc>false</UseOfMfc>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="$(SolutionDir)\common.props" />
+  </ImportGroup>
+  <PropertyGroup>
+    <OutDir>$(SolutionDir)_bin\Tests_$(PlatformShortName)\</OutDir>
+    <IntDir>$(SolutionDir)_obj\$(Configuration)_$(PlatformShortName)\$(ProjectName)\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(SolutionDir)Include;$(SolutionDir)Source;$(MSBuildThisFileDirectory)</AdditionalIncludeDirectories>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <PreprocessorDefinitions>_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <AdditionalLibraryDirectories>$(SolutionDir)_bin\lib\$(Configuration)_$(PlatformShortName)\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>BaseClasses.lib;strmiids.lib;winmm.lib;windowscodecs.lib;dxva2.lib;d3d9.lib;dxgi.lib;d3d11.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="main.cpp" />
+    <ClCompile Include="HelperTests.cpp" />
+    <ClCompile Include="AllocatorTests.cpp" />
+    <ClCompile Include="FilterTests.cpp" />
+    <ClCompile Include="Guids.cpp" />
+    <ClCompile Include="..\Source\Helper.cpp" />
+    <ClCompile Include="..\Source\csputils.cpp" />
+    <ClCompile Include="..\Source\CustomAllocator.cpp" />
+    <ClCompile Include="..\Source\MediaSampleSideData.cpp" />
+    <ClCompile Include="..\Source\Utils\CPUInfo.cpp" />
+    <ClCompile Include="..\Source\Utils\StringUtil.cpp" />
+    <ClCompile Include="..\Source\Utils\Util.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="TestEnv.h" />
+    <ClInclude Include="TestFramework.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

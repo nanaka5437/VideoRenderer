@@ -21,24 +21,10 @@
 #include "stdafx.h"
 #include "CustomAllocator.h"
 #include "Helper.h"
-#include "VideoRendererInputPin.h"
 
 CCustomMediaSample::CCustomMediaSample(LPCTSTR pName, CBaseAllocator *pAllocator, HRESULT *phr, LPBYTE pBuffer, LONG length)
 	: CMediaSampleSideData(pName, pAllocator, phr, pBuffer, length)
 {
-}
-
-CCustomAllocator::CCustomAllocator(LPCTSTR pName, LPUNKNOWN pUnk, CVideoRendererInputPin* pVideoRendererInputPin, HRESULT *phr)
-	: CMemAllocator(pName, nullptr, phr)
-	, m_pVideoRendererInputPin(pVideoRendererInputPin)
-{
-}
-
-CCustomAllocator::~CCustomAllocator()
-{
-	if (m_pVideoRendererInputPin && m_pVideoRendererInputPin->m_pCustomAllocator == this) {
-		m_pVideoRendererInputPin->m_pCustomAllocator = nullptr;
-	}
 }
 
 HRESULT CCustomAllocator::Alloc(void)
@@ -142,26 +128,46 @@ HRESULT CCustomAllocator::Alloc(void)
 
 STDMETHODIMP CCustomAllocator::SetProperties(__in ALLOCATOR_PROPERTIES* pRequest, __out ALLOCATOR_PROPERTIES* pActual)
 {
+	CheckPointer(pRequest, E_POINTER);
 	CheckPointer(pActual, E_POINTER);
 	ValidateReadWritePtr(pActual, sizeof(ALLOCATOR_PROPERTIES));
 
+	// A rejected alignment or a busy allocator can cause the caller to retry.
+	// Keep the proposed stride's buffer requirement until negotiation succeeds.
+	ALLOCATOR_PROPERTIES request = *pRequest;
 	ASSERT(pRequest->cbBuffer > 0);
 
+	CAutoLock lock(this);
 	if (m_cbBuffer) {
-		pRequest->cbBuffer = m_cbBuffer;
-		m_cbBuffer = 0;
+		request.cbBuffer = std::max(request.cbBuffer, m_cbBuffer);
 	}
 
-	return __super::SetProperties(pRequest, pActual);
+	const HRESULT hr = __super::SetProperties(&request, pActual);
+	if (SUCCEEDED(hr)) {
+		m_cbBuffer = 0;
+	}
+	return hr;
 }
 
 HRESULT CCustomAllocator::GetBuffer(IMediaSample** ppBuffer, REFERENCE_TIME* pStartTime, REFERENCE_TIME* pEndTime, DWORD dwFlags)
 {
 	HRESULT hr = __super::GetBuffer(ppBuffer, pStartTime, pEndTime, dwFlags);
 
-	if (SUCCEEDED(hr) && m_pNewMT) {
-		DLog(L"CCustomAllocator::GetBuffer() : Set new media type for MediaSample\n{}", MediaType2Str(m_pNewMT.get()));
-		(*ppBuffer)->SetMediaType(m_pNewMT.get());
+	if (FAILED(hr)) {
+		return hr;
+	}
+
+	// GetBuffer can block waiting for a free sample. Only lock after it returns.
+	{
+		CAutoLock lock(this);
+		if (m_pNewMT) {
+			DLog(L"CCustomAllocator::GetBuffer() : Set new media type for MediaSample\n{}", MediaType2Str(m_pNewMT.get()));
+			hr = (*ppBuffer)->SetMediaType(m_pNewMT.get());
+		}
+	}
+	if (FAILED(hr)) {
+		(*ppBuffer)->Release();
+		*ppBuffer = nullptr;
 	}
 
 	return hr;
@@ -171,6 +177,7 @@ void CCustomAllocator::SetNewMediaType(const CMediaType& mt)
 {
 	DLog(L"CCustomAllocator::SetNewMediaType()");
 
+	CAutoLock lock(this);
 	m_pNewMT.reset(new CMediaType(mt));
 
 	m_cbBuffer = 0;
@@ -181,6 +188,7 @@ void CCustomAllocator::SetNewMediaType(const CMediaType& mt)
 
 void CCustomAllocator::ClearNewMediaType()
 {
+	CAutoLock lock(this);
 	m_pNewMT.reset();
 	m_cbBuffer = 0;
 }

@@ -774,6 +774,7 @@ void CDX11VideoProcessor::ReleaseDevice()
 	m_pVS_Simple.Release();
 	m_pPS_Simple.Release();
 	m_pPS_BitmapToFrame.Release();
+	m_pPS_PgsToSdr.Release();
 	m_pSamplerPoint.Release();
 	m_pSamplerLinear.Release();
 	m_pSamplerDither.Release();
@@ -2342,7 +2343,10 @@ HRESULT CDX11VideoProcessor::InitializeD3D11VP(const FmtConvParams_t& params, co
 
 	m_TexSrcVideo.Release();
 
-	const bool bHdrPassthrough = m_bHdrDisplayModeEnabled && (SourceIsHDR10orHLG() || (m_bVPUseRTXVideoHDR && params.CDepth == 8));
+	// Keep the VP in PQ/BT.2020 only when the output is HDR. The SDR correction shaders
+	// chosen in InitMediaType() expect the non-passthrough VP conversion.
+	const bool bHdrPassthrough = m_bHdrPassthroughSupport && (m_bHdrPassthrough || m_bHdrLocalToneMapping)
+		&& (SourceIsHDR10orHLG() || (m_bVPUseRTXVideoHDR && params.CDepth == 8));
 	m_D3D11OutputFmt = m_InternalTexFmt;
 	const int deinterlacing = m_bInterlaced ? m_iVPDeinterlacing : DEINT_Disable;
 	HRESULT hr = m_D3D11VP.InitVideoProcessor(dxgiFormat, width, height, m_srcExFmt, deinterlacing, bHdrPassthrough, m_D3D11OutputFmt);
@@ -3609,37 +3613,7 @@ HRESULT CDX11VideoProcessor::UpdateConvertColorShader()
 
 void CDX11VideoProcessor::UpdateBitmapShader()
 {
-	if (m_bPGSSubtitles && SourceIsHDR10()) {
-		if (m_bHdrDisplayModeEnabled) {
-			float SDR_peak_lum;
-			switch (m_iHdrOsdBrightness) {
-				default:
-					SDR_peak_lum = 100;
-					break;
-				case 1:
-					SDR_peak_lum = 50;
-					break;
-				case 2:
-					SDR_peak_lum = 30;
-					break;
-			}
-
-			m_pPS_BitmapToFrame = m_pPS_Simple;
-			m_dwStatsTextColor = TransferPQ(D3DCOLOR_XRGB(255, 255, 255), SDR_peak_lum);
-		} else {
-			if (m_bConvertToSdr) {
-				m_pPS_BitmapToFrame.Release();
-				EXECUTE_ASSERT(S_OK == CreatePShaderFromResource(&m_pPS_BitmapToFrame, IDF_PS_11_CONVERT_PQ_TO_SDR));
-			} else {
-				m_pPS_BitmapToFrame = m_pPS_Simple;
-			}
-			m_dwStatsTextColor = D3DCOLOR_XRGB(255, 255, 255);
-		}
-
-		return;
-	}
-
-	if (m_bHdrDisplayModeEnabled
+	if (m_bHdrPassthroughSupport && (m_bHdrPassthrough || m_bHdrLocalToneMapping)
 			&& (SourceIsHDR() || m_bVPUseRTXVideoHDR)) {
 		UINT resid;
 		float SDR_peak_lum;
@@ -3891,6 +3865,25 @@ void CDX11VideoProcessor::DrawSubtitles(ID3D11Texture2D* pRenderTarget)
 {
 	HRESULT hr = S_OK;
 
+	// PGS on HDR10 is already PQ. Keep the mixer bitmap on its own SDR path.
+	auto SetSubtitleShader = [this] {
+		ID3D11PixelShader* shader = m_pPS_BitmapToFrame;
+		if (m_bPGSSubtitles && SourceIsHDR10()) {
+			shader = m_pPS_Simple;
+			const bool hdrOutput = m_bHdrPassthroughSupport && (m_bHdrPassthrough || m_bHdrLocalToneMapping);
+			if (!hdrOutput && m_bConvertToSdr && m_pCorrectionConstants) {
+				if (!m_pPS_PgsToSdr) {
+					EXECUTE_ASSERT(S_OK == CreatePShaderFromResource(&m_pPS_PgsToSdr, IDF_PS_11_CONVERT_PQ_TO_SDR));
+				}
+				if (m_pPS_PgsToSdr) {
+					shader = m_pPS_PgsToSdr;
+					m_pDeviceContext->PSSetConstantBuffers(0, 1, &m_pCorrectionConstants.p);
+				}
+			}
+		}
+		m_pDeviceContext->PSSetShader(shader, nullptr, 0);
+	};
+
 	CComPtr<ISubPic> pSubPic = m_pFilter->GetSubPic(m_rtStart);
 	if (pSubPic) {
 		RECT rcSource, rcDest;
@@ -3903,10 +3896,7 @@ void CDX11VideoProcessor::DrawSubtitles(ID3D11Texture2D* pRenderTarget)
 				m_pDeviceContext->OMSetRenderTargets(1, &pRenderTargetView, nullptr);
 				m_pDeviceContext->IASetInputLayout(m_pVSimpleInputLayout);
 				m_pDeviceContext->VSSetShader(m_pVS_Simple, nullptr, 0);
-				m_pDeviceContext->PSSetShader(m_pPS_BitmapToFrame, nullptr, 0);
-				if (m_bPGSSubtitles && SourceIsHDR10() && m_bConvertToSdr && m_pCorrectionConstants) {
-					m_pDeviceContext->PSSetConstantBuffers(0, 1, &m_pCorrectionConstants.p);
-				}
+				SetSubtitleShader();
 
 				// call the function for drawing subtitles
 				hr = pSubPic->AlphaBlt(&rcSource, &rcDest, nullptr);
@@ -3929,10 +3919,7 @@ void CDX11VideoProcessor::DrawSubtitles(ID3D11Texture2D* pRenderTarget)
 			m_pDeviceContext->OMSetRenderTargets(1, &pRenderTargetView, nullptr);
 			m_pDeviceContext->IASetInputLayout(m_pVSimpleInputLayout);
 			m_pDeviceContext->VSSetShader(m_pVS_Simple, nullptr, 0);
-			m_pDeviceContext->PSSetShader(m_pPS_BitmapToFrame, nullptr, 0);
-			if (m_bPGSSubtitles && SourceIsHDR10() && m_bConvertToSdr && m_pCorrectionConstants) {
-				m_pDeviceContext->PSSetConstantBuffers(0, 1, &m_pCorrectionConstants.p);
-			}
+			SetSubtitleShader();
 
 			// call the function for drawing subtitles
 			hr = m_pFilter->m_pSub11CallBack->Render11(rtStart, 0, m_rtAvgTimePerFrame, rDstVid, rDstVid, rSrcPri,
@@ -4230,7 +4217,16 @@ HRESULT CDX11VideoProcessor::GetCurentImage(long *pDIBImage)
 		if (m_D3D11VP.IsReady()) {
 			m_pPSCorrection.Release();
 
-			auto resId = (m_srcExFmt.VideoTransferFunction == MFVideoTransFunc_2084 || m_bVPUseRTXVideoHDR) ? IDF_PS_11_CONVERT_PQ_TO_SDR : IDF_PS_11_FIXCONVERT_HLG_TO_SDR;
+			// The VP was set up for PQ/BT.2020 passthrough. If the GPU accepted it, the frame was decoded
+			// with the BT.2020 matrix, so use the plain conversions; otherwise the VP fell back to BT.709.
+			UINT resId;
+			if (m_bVPUseRTXVideoHDR) {
+				resId = IDF_PS_11_CONVERT_PQ_TO_SDR;
+			} else if (m_srcExFmt.VideoTransferFunction == MFVideoTransFunc_2084) {
+				resId = m_D3D11VP.IsPqSupported() ? IDF_PS_11_CONVERT_PQ_TO_SDR : IDF_PS_11_FIXCONVERT_PQ_TO_SDR;
+			} else {
+				resId = m_D3D11VP.IsPqSupported() ? IDF_PS_11_CONVERT_HLG_TO_SDR : IDF_PS_11_FIXCONVERT_HLG_TO_SDR;
+			}
 			EXECUTE_ASSERT(S_OK == CreatePShaderFromResource(&m_pPSCorrection, resId));
 			SetShaderLuminanceParams();
 		} else {
@@ -5409,14 +5405,5 @@ void CDX11VideoProcessor::SwitchFullScreen(bool set)
 	if (HandleHDRToggle()) {
 		InitMediaType(&m_pFilter->m_inputMT);
 		InitSwapChain(false);
-	}
-}
-
-void CDX11VideoProcessor::SetPGSSubtitles(bool bPGSSubtitles) {
-	if (bPGSSubtitles != m_bPGSSubtitles) {
-		m_bPGSSubtitles = bPGSSubtitles;
-
-		CAutoLock cRendererLock(&m_pFilter->m_RendererLock);
-		UpdateBitmapShader();
 	}
 }

@@ -23,8 +23,6 @@
 #include <memory>
 #include "MediaSampleSideData.h"
 
-class CVideoRendererInputPin;
-
 class CCustomMediaSample : public CMediaSampleSideData
 {
 public:
@@ -39,13 +37,11 @@ class CCustomAllocator : public CMemAllocator
 protected:
 	HRESULT Alloc();
 
-	CVideoRendererInputPin* m_pVideoRendererInputPin = nullptr;
 	std::unique_ptr<CMediaType> m_pNewMT;
 	long m_cbBuffer = 0;
 
 public:
-	CCustomAllocator(LPCTSTR pName, LPUNKNOWN pUnk, CVideoRendererInputPin* pVideoRendererInputPin, HRESULT *phr);
-	~CCustomAllocator();
+	using CMemAllocator::CMemAllocator;
 
 	STDMETHODIMP SetProperties(__in ALLOCATOR_PROPERTIES* pRequest, __out ALLOCATOR_PROPERTIES* pActual);
 	STDMETHODIMP GetBuffer(IMediaSample** ppBuffer, REFERENCE_TIME* pStartTime, REFERENCE_TIME* pEndTime, DWORD dwFlags);
