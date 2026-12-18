@@ -131,3 +131,40 @@ processing deadline, not a measured player drop.
 - continuous.csv contains 90 reconstructed frames per recording per method
   aggregated at 1440x1080. The held and blended controls use the same frames.
   These areas overlap the pair tests. All 4K data comes from scaled HD.
+
+## Adaptive motion compensation
+
+Build in a separate scratch folder with the CS command above and add
+/DADAPTIVE for the standard profile or /DADAPTIVE_STRONG for stronger
+suppression. Neither profile requires NVOF or CUDA. Run the same prepare,
+benchmark, scoring and stream commands. Run python adaptivecheck.py with
+each adaptive executable named memc.exe for the mixed-motion test.
+
+Both profiles reuse the bidirectional compute search. The midpoint pass
+samples the forward and reverse fields at the endpoints implied by the
+winning displacement. It estimates reliability from vector disagreement,
+the absolute matching residual and its improvement over zero motion.
+The zero-motion candidate is lane 15, which is never overwritten by the
+tree reduction. The two cost penalties are removed before comparing errors.
+The midpoint texture stores displacement, confidence and displacement
+length. Interpolated length minus length of the interpolated vector detects
+cancellation at motion boundaries. Pixel-level agreement modulates trust
+for both luma and chroma. Low trust favors the arithmetic mean, except for
+cuts, which still hold the earlier frame. Standard preserves high-contrast
+motion when the warped samples agree. Strong favors averaging. There is
+no cadence detector or access to withheld reference frames on the GPU.
+
+### results/adaptive
+
+Adaptive = standard, Conservative = strong. Both were timed on the same
+RTX A4000 driver 621.47 with the same 36 pairs per size and four consecutive
+segments as the Optical Flow test. CS, Fast and Medium timing and continuous
+results are from the preceding comparison. The same measurement protocol
+applies. batch_ms uses the D3D11 timestamp median. wall_ms includes event
+completion in paced trials. Dynamic clocks and scheduling make small timing
+differences unreliable. Per-trial values are in timings.csv. Overview uses
+step 1. Quality includes steps 1 and 2 as well as step 0 (combined).
+The thresholds were adjusted on these recordings, including the four short
+segments. Treat the results as development measurements. New recordings
+are needed to estimate generalization. No display, decoding or audio was
+timed. No renderer settings were changed.

@@ -143,7 +143,38 @@ void midpoint(uint3 block:SV_GroupID,uint i:SV_GroupIndex) {
     costs[i]=err*(255.0/16)+0.09*length(d-seed)+0.03*length(d);
     choices[i]=d.xyxy;
     reduce(i,16);
+#ifdef ADAPTIVE
+    // Lane 15 evaluates zero motion. Its cost survives the reduction.
+    if(i==0) {
+        float2 best=choices[0].xy;
+        float2 left=center-0.5*best, right=center+0.5*best;
+        float2 forward=readFlow(left,grid).xy;
+        float2 reverse=readFlow(right,grid).zw;
+        float mismatch=max(length(forward-best),length(reverse+best));
+
+        float residual=max(0,costs[0].x-0.09*length(best-seed)-0.03*length(best));
+        float still=max(0,costs[15].x-0.09*length(seed));
+        float gain=saturate((still-residual)/(still+0.25));
+#ifdef ADAPTIVE_STRONG
+        float consistency=1-smoothstep(0.6,4.0,mismatch/(1+0.04*length(best)));
+        float support=smoothstep(0.08,0.70,gain);
+        float match=1-smoothstep(2,14,residual);
+        float confidence=support*match*lerp(0.18,1.0,consistency);
+#else
+        float consistency=1-smoothstep(1.0,5.0,mismatch/(1+0.04*length(best)));
+        float support=smoothstep(0.03,0.45,gain);
+        float match=1-smoothstep(4,20,residual);
+        // A clear reduction of the block error can compensate for a noisy vector.
+        float confidence=match*lerp(0.15,1.0,0.55*consistency+0.45*support);
+        confidence=max(confidence,smoothstep(0.55,0.9,gain));
+#endif
+        // Lower confidence near picture boundaries.
+        if(any(min(left,right)<0)||any(max(left,right)>=float2(w,h))) confidence=0;
+        vectors[block.xy]=float4(best,confidence,length(best));
+    }
+#else
     if(i==0) vectors[block.xy]=float4(choices[0].xy,costs[0].x,length(f-r));
+#endif
 }
 
 [numthreads(16,16,1)]
@@ -166,7 +197,24 @@ void synth(uint3 id:SV_DispatchThreadID) {
     // Avoid moving stationary detail and reduce errors near occlusions.
     float risk=255*(abs(va-vb)-abs(origA-origB));
     float trust=1-smoothstep(3,28,risk);
+#ifdef ADAPTIVE
+    // Interpolating opposing vectors can create a false stationary region.
+    float cancellation=max(0,m.w-length(m.xy));
+#ifdef ADAPTIVE_STRONG
+    float local=1-smoothstep(0.5,4,cancellation);
+    float agreement=1-smoothstep(4,30,255*abs(va-vb));
+    trust*=m.z*local*agreement;
+#else
+    float local=1-smoothstep(1,6,cancellation);
+    float agreement=1-smoothstep(10,48,255*abs(va-vb));
+    // Retain cleanly aligned moving edges and protect static overlays.
+    float edge=smoothstep(8,38,255*abs(origA-origB))*agreement;
+    float confidence=lerp(m.z,1,edge);
+    trust*=confidence*local*lerp(0.45,1.0,agreement);
+#endif
+#else
     trust*=1-0.8*smoothstep(12,45,m.z)*smoothstep(2,12,m.w);
+#endif
     yOut[id.xy]=lerp((origA+origB)*0.5,(va+vb)*0.5,trust);
     if(((id.x|id.y)&1)==0) {
         float2 uv=(id.xy+1)*inv;

@@ -127,10 +127,20 @@ static Shader detect, down, first, searchCS, mid, synth;
 Shader compile(const char *entry, bool coarse = false)
 {
     ComPtr<ID3DBlob> code, errors;
-    D3D_SHADER_MACRO defs[] = {{coarse ? "FIRST" : "UNPACK_FLOW", "1"}, {nullptr, nullptr}};
-    HRESULT hr =
-        D3DCompileFromFile(L"memc.hlsl", (coarse || std::string(entry) == "unpackFlow") ? defs : nullptr,
-                           nullptr, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
+    D3D_SHADER_MACRO defs[5]{};
+    int n = 0;
+    if (coarse)
+        defs[n++] = {"FIRST", "1"};
+    if (std::string(entry) == "unpackFlow")
+        defs[n++] = {"UNPACK_FLOW", "1"};
+#if defined(ADAPTIVE_STRONG)
+    defs[n++] = {"ADAPTIVE_STRONG", "1"};
+#endif
+#if defined(ADAPTIVE) || defined(ADAPTIVE_STRONG)
+    defs[n++] = {"ADAPTIVE", "1"};
+#endif
+    HRESULT hr = D3DCompileFromFile(L"memc.hlsl", defs, nullptr, entry, "cs_5_0",
+                                    D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
     if (errors)
         fprintf(stderr, "%s", (const char *)errors->GetBufferPointer());
     CHECK(hr);
