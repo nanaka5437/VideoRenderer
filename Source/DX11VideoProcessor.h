@@ -86,6 +86,7 @@ private:
 	float m_interpolationPosition = 0;   // and, if not 0, to draw the picture at this position instead
 	std::atomic<bool> m_bGeneratedPictureShown{false};
 	REFERENCE_TIME m_rtPictureCost = 0; // average time to draw and present one picture, without the wait for its turn
+	REFERENCE_TIME m_rtPreparation = 0; // time from the arrival of a sample until its pictures can be drawn, the longest one lately
 	std::atomic<const wchar_t*> m_strInterpolationBypass{L"waiting"}; // nullptr if the current sample qualifies
 	std::atomic<REFERENCE_TIME> m_rtSampleLead{0};
 	std::atomic<float> m_interpolationRatio{0};
@@ -96,8 +97,9 @@ private:
 
 	// Film in interlaced video is interpolated from its own pictures. Other interlaced video is not interpolated.
 	CFieldMatcher m_fieldMatcher;
+	CPulldownTimes m_pulldownTimes;
 	bool m_bFilmPicture = false;           // the current picture is m_fieldMatcher.Picture() instead of the last sample
-	std::atomic<float> m_filmRate{0};      // pictures per second, 0 if the current sample is not film
+	std::atomic<float> m_filmRate{0};      // pictures per second, 0 if the current sample is not film with 3 + 2 or 2 fields
 
 	Tex2D_t m_TexResize;        // for intermediate result of two-pass resize
 	CTex2DRing m_TexsPostScale;
@@ -382,6 +384,7 @@ public:
 	HRESULT CopySample(IMediaSample* pSample);
 	const wchar_t* GetInterpolationBypass(const REFERENCE_TIME rtPictureDur, const bool bFilm);
 	bool DetectFilm(IMediaSample* pSample, const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur);
+	REFERENCE_TIME GetEarliness() const { return m_uHalfRefreshPeriodMs * 10000LL; }
 	HRESULT RenderFilm(const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur, const REFERENCE_TIME rtPictureDur);
 	bool IsConvertOutputPQ();
 	void UpdateSuperRes(const int cdepth);

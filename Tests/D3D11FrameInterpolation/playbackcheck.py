@@ -62,6 +62,59 @@ def clip(name, rate, codec="libx264", pix="yuv420p", seconds=45, fields=None, bf
     path.with_suffix(".tmp").replace(path)
 
 
+def marked(name, frames):
+    """MPEG-2 in interlaced video with marks for each frame: (bar position of the first field, of the second one, number of fields).
+    Frames with a single position are marked as progressive. One that is shown for 3 fields repeats the first."""
+    path = Path(name)
+    if path.exists():
+        return
+    with av.open(str(path.with_suffix(".tmp")), "w", format="mpegts") as out:
+        stream = out.add_stream("mpeg2video", rate=TV)
+        ctx = stream.codec_context
+        ctx.width, ctx.height, ctx.pix_fmt, ctx.gop_size, ctx.bit_rate = W, H, "yuv420p", 15, 40_000_000
+        ctx.options = {"flags": "+ildct+ilme"}
+        field, packets, begins = 0, [], []
+        for i, (first, second, count) in enumerate(frames):
+            bottom = field % 2
+            frame = av.VideoFrame.from_ndarray(picture(*((second, first) if bottom else (first, second))), format="yuv420p")
+            frame.pts, frame.time_base = i, 1 / TV
+            packets += stream.encode(frame)
+            begins.append((field, count, bottom, first == second))
+            field += count
+        packets += stream.encode(None)
+        assert len(packets) == len(begins)
+        for packet, (begin, count, bottom, whole) in zip(packets, begins):
+            data = bytearray(bytes(packet))
+            at = data.index(b"\0\0\1\xb5")
+            while data[at + 4] >> 4 != 8:  # the picture coding extension, the encoder sets the same marks for all frames
+                at = data.index(b"\0\0\1\xb5", at + 4)
+            data[at + 7] = data[at + 7] & 0x7c | (not bottom) << 7 | (count == 3) << 1 | whole  # top_field_first, repeat_first_field, chroma
+            data[at + 8] = data[at + 8] & 0x7f | whole << 7  # progressive_frame
+            new = av.Packet(bytes(data))
+            new.stream, new.time_base, new.is_keyframe = stream, Fraction(1, 90000), packet.is_keyframe
+            new.pts = new.dts = round(begin * 90000 / FAST)
+            out.mux(new)
+    path.with_suffix(".tmp").replace(path)
+
+
+def alternating(seconds=60):
+    """Whole film pictures, video, film in interlaced frames and whole pictures of 30 per second in turn, 3 seconds each."""
+    frames, pos = [], 0
+    for part in range(seconds // 3):
+        kind = part % 4
+        if kind == 0:
+            frames += [(pos + i, pos + i, 3 - i % 2) for i in range(72)]
+        elif kind == 1:
+            frames += [(pos + i, pos + i + .5, 2) for i in range(90)]
+        elif kind == 2:
+            fields = [pos + n for n in range(72) for _ in range(3 - n % 2)]
+            frames += [(a, b, 2) for a, b in zip(fields[::2], fields[1::2])]
+        else:
+            frames += [(pos + i, pos + i, 2) for i in range(90)]
+        pos += (72, 90)[kind % 2]
+    return frames
+
+
 def edited(seconds=60):
     """Film with both rates and video in turn, 3 seconds each. The film begins at any field of its pattern."""
     fields, pos = [], 0
@@ -89,6 +142,8 @@ def make_clips():
     clip("film24.ts", TV, fields=[n for n in range(1100) for _ in range(3 - n % 2)], **tff)
     clip("film30.ts", TV, fields=[(n + 1) // 2 for n in range(2700)], **bff)  # the pictures begin with the later field of a frame
     clip("edited.ts", TV, seconds=59, fields=edited(), **tff)
+    marked("soft24.ts", [(n, n, 3 - n % 2) for n in range(1080)])  # whole pictures that are shown for 3 and 2 fields
+    marked("mixed.ts", alternating())
     clip("hdr.ts", TV, "libx265", "yuv420p10le", 8, preset="ultrafast",
          x265_params="log-level=error:repeat-headers=1:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc")
     clip("sdr10.ts", TV, "libx265", "yuv420p10le", 8, preset="ultrafast",
@@ -213,14 +268,19 @@ def timing():
 def film():
     # Film in interlaced video becomes as smooth as progressive film. It has to be found in the first second.
     # 3 + 2 fields are shown 1 field after the first of the longer pictures. The pictures of film30.ts begin 1 field before a frame.
+    # Whole pictures with uneven times have to become even, half a field after the beginning of the longer ones.
     for source, fps, step, name, offset, *decoder in (("film24.ts", 24000 / 1001, .4, "24p", 1), ("film30.ts", 30000 / 1001, .5, "30p", -1),
-                                                      ("film24.ts", 24000 / 1001, .4, "24p", 1, "native")):
+                                                      ("film24.ts", 24000 / 1001, .4, "24p", 1, "native"),
+                                                      ("soft24.ts", 24000 / 1001, .4, "24p", .5), ("soft24.ts", 24000 / 1001, .4, "24p", .5, "native")):
         text = play(source, *decoder, "vp=0", "run", "wait=2500", "trace=warm.csv", "wait=4000", "trace=off.csv", "on",
                     "wait=1500", "trace=warm.csv", "wait=17500", "trace=on.csv", "info", "wait=100")
         off, on = trace("off.csv"), trace("on.csv")
         assert report(source + " off", off, step) < .02 and np.sum(steps(off) < -.1) == 0  # else the field order is wrong
         assert report(source + " on", on, step) > .95
         assert np.mean(intervals(on) == 1) > .95 and np.sum(steps(on) < -.1) == 0
+        gaps = np.diff(on["ms"])
+        print(f"time between pictures: {np.percentile(gaps, 1):.1f} to {np.percentile(gaps, 99):.1f} ms")
+        assert np.mean(np.abs(gaps - 1001 / 60) < 5) > .95
         print(line(text, "Frame interpolation"), "/", line(text, "drawn "), "/", line(text, "decoder textures"))
         textures, samples = (int(n) for n in line(text, "decoder textures").split()[2::2])
         assert textures == (samples if decoder else 0) and samples > 600
@@ -234,14 +294,30 @@ def film():
         assert -11 < late < -5
 
     # Nothing may go back where film and video follow each other.
-    text = play("edited.ts", "vp=0", "on", "run", "wait=1500", "trace=warm.csv", "wait=40000", "trace=edited.csv", "info")
-    data = trace("edited.csv")
-    d = steps(data)
-    print(f"edited.ts: {rate(data):.2f} pictures/s, steps of .4 {np.mean(np.abs(d - .4) < .1):.1%}, .5 {np.mean(np.abs(d - .5) < .1):.1%}, "
-          f"none {np.mean(np.abs(d) < .1):.1%}, backwards {np.sum(d < -.1)}, longest {d.max():.2f}")
-    print(line(text, "Frame interpolation"), "/", line(text, "drawn "))
-    # The first picture after an edit may consist of a single field and get lost.
-    assert np.sum(d < -.1) == 0 and d.max() < 2.5 and np.mean(np.abs(d - .45) < .1) > .8
+    for source in ("edited.ts", "mixed.ts"):
+        text = play(source, "vp=0", "on", "run", "wait=1500", "trace=warm.csv", "wait=40000", "trace=edited.csv", "info")
+        data = trace("edited.csv")
+        d = steps(data)
+        print(f"{source}: {rate(data):.2f} pictures/s, steps of .4 {np.mean(np.abs(d - .4) < .1):.1%}, .5 {np.mean(np.abs(d - .5) < .1):.1%}, "
+              f"none {np.mean(np.abs(d) < .1):.1%}, backwards {np.sum(d < -.1)}, longest {d.max():.2f}")
+        print(line(text, "Frame interpolation"), "/", line(text, "drawn "))
+        # The first picture after an edit may consist of a single field and get lost.
+        assert np.sum(d < -.1) == 0 and d.max() < 2.5 and np.mean(np.abs(d - .45) < .1) > .8
+
+
+def detection():
+    # On a slow GPU the comparison of the fields takes longer. The generated pictures must not get lost because of that.
+    for source, delay in (("film24.ts", 4), ("film24.ts", 8), ("soft24.ts", 4), ("soft24.ts", 12)):
+        text = play(source, "native", "vp=0", f"readback={delay}", "on", "run", "wait=2500", "trace=warm.csv", "info", "wait=8000", "trace=slow.csv", "info")
+        data = trace("slow.csv")
+        even = report(f"{source} comparison {delay} ms", data, .4)
+        waited = [int(x.split()[1]) for x in text.splitlines() if x.startswith("waited ")]
+        skipped = [int(x.split("skipped: ")[1].split(",")[0]) for x in text.splitlines() if "skipped: " in x]
+        print(f"generated pictures skipped: {skipped[0]} at the start, {skipped[1] - skipped[0]} later, "
+              f"waited {waited[0]} times, then {waited[1] - waited[0]}")
+        assert even > .95 and np.sum(steps(data) < -.1) == 0
+        # Frames that are whole pictures do not depend on the result.
+        assert (waited[1] == waited[0]) == (source == "soft24.ts") and waited[0] > 0
 
 
 def rates():
@@ -346,7 +422,7 @@ def transitions():
 def holds():
     # A still has to show a source picture, whether it is a pause or a gap between the time stamps.
     commands = [c for i in range(12) for c in ("run", f"wait={1000 + 37 * i}", "pause", "wait=150", f"trace=h{i}.csv")]
-    for source in ("p24.ts", "film24.ts"):
+    for source in ("p24.ts", "film24.ts", "soft24.ts"):
         play(source, "on", "run", "wait=1500", *commands)
         last = []
         for i in range(12):
@@ -419,8 +495,8 @@ def slowed(where, delay, source="p30.ts", fps=30000 / 1001, step=.5, options=())
 
 if __name__ == "__main__":
     PLAYBACK, RENDERER, LAV = (str(Path(p).resolve()) for p in sys.argv[1:4])
-    wanted = sys.argv[4:] or ["registry", "bypasses", "stills", "superres", "page", "transitions", "holds", "rates", "timing", "film", "hdr",
-                             "overload", "upstream"]
+    wanted = sys.argv[4:] or ["registry", "bypasses", "stills", "superres", "page", "transitions", "holds", "rates", "timing", "film", "detection",
+                             "hdr", "overload", "upstream"]
     make_clips()
     for name in wanted:
         print("==", name, flush=True)

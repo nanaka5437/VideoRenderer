@@ -1,8 +1,8 @@
 // Runs the renderer's own CFieldMatcher on raw interlaced video, without DirectShow.
-// matcher.exe nv12|p010 tff|bff W H in.yuv [out.yuv]
+// matcher.exe nv12|p010 tff|bff|prog W H in.yuv [out.yuv]     prog: all frames are marked as progressive
 //   prints for each frame the combed and strongly combed blocks of both field pairs, the number of fields of each film picture or 0,
 //   how the picture of this frame is made (0 none, 1 from this frame, 2 with the frame before), whether its fields match, and its time
-//   in fields after the begin of the frame. Writes the pictures.
+//   in fields after the begin of the frame, and whether the frames count as whole pictures. Writes the pictures.
 // Set D3D_DEBUG to fail on any message of the D3D11 debug layer.
 #include "../../Source/stdafx.h"
 #include "../../Source/Helper.h"
@@ -34,17 +34,56 @@ HRESULT SaveToBMP(BYTE *, const UINT, const UINT, const UINT, const UINT, const 
     return E_NOTIMPL;
 }
 
+// Film pictures that are shown for 3 and 2 fields have to become even, anything else has to keep its times.
+void checkPulldown()
+{
+    auto run = [](std::vector<int> pattern, double field, double rounding, auto check)
+    {
+        CPulldownTimes times;
+        double begin = 1e7;
+        for (int i = 0; i < 50; begin += field * pattern[i++ % pattern.size()])
+        {
+            const auto time = REFERENCE_TIME(std::round(begin / rounding) * rounding);
+            times.Add(time);
+            times.Add(time); // delivered again
+            if (!check(i, begin, times))
+            {
+                printf("pulldown: wrong at picture %d of the pattern that begins with %d fields\n", i, pattern[0]);
+                throw E_FAIL;
+            }
+        }
+    };
+    const double ntsc = 1e7 * 1001 / 60000;
+    const auto never = [](int, double, const CPulldownTimes &t) { return !t.Found(); };
+    for (double rounding : {1., 1e4}) // some files have time stamps of 1 ms
+    {
+        for (double field : {ntsc, 1e7 / 60, 1e7 / 50})
+            for (int first : {3, 2})
+                run({first, 5 - first}, field, rounding, [&](int i, double begin, const CPulldownTimes &t)
+                {
+                    const double even = 1e7 + (i * 2.5 + (first == 3 ? .5 : 0)) * field;
+                    return t.Found() == (i > 2) && (i < 3 || (std::abs(begin + t.Delay() - even) <= 2 * rounding && t.Delay() >= 0
+                                                              && std::abs(t.Duration() - 2.5 * field) <= 2 * rounding));
+                });
+        for (const auto &pattern : std::vector<std::vector<int>>{{1}, {2}, {3}, {4, 6}})
+            run(pattern, ntsc, rounding, never);
+        run({5}, ntsc / 2, rounding, never); // even film
+    }
+}
+
 int main(int argc, char **argv)
 try
 {
+    checkPulldown();
     if (argc < 6)
     {
-        puts("matcher nv12|p010 tff|bff W H in.yuv [out.yuv]");
+        puts("matcher nv12|p010 tff|bff|prog W H in.yuv [out.yuv]");
         return 1;
     }
     const DXGI_FORMAT format = strcmp(argv[1], "p010") ? DXGI_FORMAT_NV12 : DXGI_FORMAT_P010;
-    const auto order = strcmp(argv[2], "bff") ? D3D11_VIDEO_FRAME_FORMAT_INTERLACED_TOP_FIELD_FIRST
-                                              : D3D11_VIDEO_FRAME_FORMAT_INTERLACED_BOTTOM_FIELD_FIRST;
+    const auto order = !strcmp(argv[2], "prog") ? D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE
+                       : strcmp(argv[2], "bff") ? D3D11_VIDEO_FRAME_FORMAT_INTERLACED_TOP_FIELD_FIRST
+                                                : D3D11_VIDEO_FRAME_FORMAT_INTERLACED_BOTTOM_FIELD_FIRST;
     const auto otherOrder = strcmp(argv[2], "bff") ? D3D11_VIDEO_FRAME_FORMAT_INTERLACED_BOTTOM_FIELD_FIRST
                                                    : D3D11_VIDEO_FRAME_FORMAT_INTERLACED_TOP_FIELD_FIRST;
     const UINT w = atoi(argv[3]), h = atoi(argv[4]), pitch = w * (format == DXGI_FORMAT_P010 ? 2 : 1);
@@ -103,8 +142,8 @@ try
         }
         const auto &cadence = matcher.Cadence();
         const int picture = cadence.Picture();
-        printf("%u %u %u %u %g %d %d %g\n", counts[0], counts[1], counts[2], counts[3], cadence.Locked() ? cadence.Fields() : 0, picture,
-               picture && cadence.IsClean(), picture ? cadence.Start() : 0);
+        printf("%u %u %u %u %g %d %d %g %d\n", counts[0], counts[1], counts[2], counts[3], cadence.Locked() ? cadence.Fields() : 0, picture,
+               picture && cadence.IsClean(), picture ? cadence.Start() : 0, matcher.WholeFrames());
         if (!picture)
         {
             if (matcher.Weave(ctx) != E_UNEXPECTED)

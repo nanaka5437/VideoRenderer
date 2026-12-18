@@ -612,6 +612,22 @@ shown 1 field after the beginning of the longer pictures, and half a field after
 others. Two of the five positions have to wait for the next frame, so
 samples are requested up to 2.5 fields earlier than without interpolation.
 
+Broadcasts also send film as whole pictures that are marked as progressive and
+shown for 3 and 2 fields in turn (18 of 171 recordings have such parts).
+CPulldownTimes recognizes their times after 4 pictures and delays the longer ones by
+half a field, so that all are 2.5 fields apart. Without that the gaps between
+the displayed pictures were 8, 17, 17, 17 and 25 ms.
+
+The comparison has to be read back before a picture can be put together. That
+takes time from the first generated picture, and an integrated GPU may need
+several ms. So the time from the arrival of a sample until its pictures can be
+drawn is measured, and samples are requested earlier by the longest one lately,
+at most 20 ms, plus 3 ms. After 10 frames in a row that are marked as progressive the
+renderer does not wait at all, the result is read with the next frame. The
+marks alone are not enough: 17 % to 25 % of the frames after 10 and more marks
+had some combing, mostly in a few animation recordings. If the fields show that the
+pictures are spread over two frames, the renderer waits again and restores them.
+
 It needs the D3D11 video processor and NV12, P010 or P016.
 Single steps show deinterlaced fields as without interpolation.
 
@@ -635,7 +651,10 @@ playbackcheck.py shows film with both patterns at the rate of the display, with
 steps of the same length, without drops and without going back, from memory and
 from D3D11 textures of the decoder. Where film and video follow each other, about
 5 frames are shown as deinterlaced fields until the film is found. That also happens
-after a lost sample.
+after a lost sample. The clips soft24.ts and mixed.ts contain film as whole
+pictures, the second one in turn with the other kinds. "detection" delays the result of the
+comparison as a slow GPU would do, by up to 8 ms for film in interlaced frames and
+12 ms for whole pictures, and expects that no generated pictures get lost.
 
 The comparison takes 0.33 ms for each frame of 1920x1080 on an RTX A4000,
 including the wait for the result. Live television was not tested.

@@ -60,11 +60,11 @@ def interlace(pictures, bff=False):
     return np.array(frames)
 
 
-def run(frames, bff=False, p010=False):
+def run(frames, bff=False, p010=False, marked=False):
     with tempfile.TemporaryDirectory() as folder:
         source, result = Path(folder, "in.yuv"), Path(folder, "out.yuv")
         (frames.astype("<u2") << 8 if p010 else frames).tofile(source)
-        args = [EXE, "p010" if p010 else "nv12", "bff" if bff else "tff", W, H, source, result]
+        args = [EXE, "p010" if p010 else "nv12", "prog" if marked else "bff" if bff else "tff", W, H, source, result]
         p = subprocess.run([str(a) for a in args], capture_output=True, text=True)
         if p.returncode:
             sys.exit(f"{p.stdout}\n{p.stderr}")
@@ -94,11 +94,16 @@ def combing(frames, first=0):
     return np.array(rows)
 
 
-def check(name, numbers, per_picture, fields, bff=False, p010=False, breaks=(), **options):
-    """numbers: film picture for each field, fields: expected number of fields of each picture or 0 for video."""
+def check(name, numbers, per_picture, fields, bff=False, p010=False, breaks=(), marked=False, **options):
+    """numbers: film picture for each field, fields: expected number of fields of each picture or 0 for video.
+    marked: all frames are marked as progressive."""
     make = lambda n: picture(n * per_picture, **options)
     frames = interlace([make(n) for n in numbers], bff)
-    rows, woven = run(frames, bff, p010)
+    rows, woven = run(frames, bff, p010, marked)
+    # Wrong marks must not hide a picture that is spread over two frames.
+    whole = marked and all(a == b for a, b in zip(numbers[::2], numbers[1::2]))
+    assert rows[10:, 8].all() if whole else not rows[12:, 8].any(), f"{name}: whole pictures"
+    assert marked or not rows[:, 8].any(), f"{name}: whole pictures without marks"
     wrong = abs(rows[:, :4] - combing(frames, int(bff))).max()
     assert wrong <= 1, f"{name}: the block counts differ by {wrong}"  # rounding
     locked = rows[:, 4] > 0
@@ -137,6 +142,10 @@ for phase in range(5):
     check(f"24p phase {phase}", film((3, 2), F, phase), 2.5, 2.5, bff=phase == 1, p010=phase == 2)
 for phase in range(2):
     check(f"30p phase {phase}", film((2,), F, phase), 2, 2, bff=phase == 0, p010=phase == 1)
+for phase in range(5):
+    check(f"24p phase {phase}, wrong marks", film((3, 2), F, phase), 2.5, 2.5, marked=True)
+check("30p phase 1, wrong marks", film((2,), F, 1), 2, 2, marked=True)
+check("30p phase 0, marked as progressive", film((2,), F, 0), 2, 2, marked=True)
 check("60i", list(range(F)), 1, 0)
 check("60i slow", list(range(F)), 1, 0, speed=1, caption=False)
 still = interlace([picture(0)] * F)

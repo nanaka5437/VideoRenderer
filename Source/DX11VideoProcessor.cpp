@@ -391,8 +391,10 @@ static bool AllowVPScaling(const Settings_t& config)
 static constexpr int VPSCALING_START_DELAY = 3;
 static constexpr int VPSCALING_DELAY = 48;
 
-// Samples of film are requested this much earlier than the first picture is drawn, for the detection.
-static constexpr REFERENCE_TIME FILM_MARGIN = 3 * UNITS / 1000;
+// With frame interpolation samples are requested this much earlier than their preparation takes, because the wait is not exact.
+// Longer preparations do not count, so that a single delay has no lasting effect.
+static constexpr REFERENCE_TIME SAMPLE_MARGIN   = 3 * UNITS / 1000;
+static constexpr REFERENCE_TIME MAX_PREPARATION = 20 * UNITS / 1000;
 
 // CDX11VideoProcessor
 
@@ -707,6 +709,7 @@ void CDX11VideoProcessor::ReleaseVP()
 	m_fieldMatcher.Reset();
 	m_bFilmPicture = false;
 	m_rtPictureCost = 0;
+	m_rtPreparation = 0;
 	m_TexResize.Release();
 	m_TexsPostScale.Release();
 
@@ -2527,6 +2530,7 @@ HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 	const REFERENCE_TIME rtPrevious = std::exchange(m_rtStart, rtStart);
 	CRefTime rtClock(rtStart);
 
+	const uint64_t tickArrival = GetPreciseTick();
 	HRESULT hr = CopySample(pSample);
 	if (FAILED(hr)) {
 		m_RenderStats.failed++;
@@ -2534,8 +2538,14 @@ HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 	}
 
 	const bool bFilm = DetectFilm(pSample, rtStart, rtFrameDur);
-	const REFERENCE_TIME rtPictureDur = bFilm ? std::llround(rtFrameDur * m_fieldMatcher.Cadence().Fields() / 2) : rtFrameDur;
-	m_filmRate = bFilm && rtPictureDur > 0 ? (float)UNITS / rtPictureDur : 0.0f;
+	const REFERENCE_TIME rtPreparation = (GetPreciseTick() - tickArrival) * UNITS / GetPreciseTicksPerSecondI();
+	m_rtPreparation = std::max(std::min(rtPreparation, MAX_PREPARATION), m_rtPreparation - m_rtPreparation / 32);
+
+	m_pulldownTimes.Add(rtStart);
+	const bool bPulldown = !bFilm && m_SampleFormat == D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE && m_pulldownTimes.Found();
+	const REFERENCE_TIME rtPictureDur = bFilm ? std::llround(rtFrameDur * m_fieldMatcher.Cadence().Fields() / 2)
+		: bPulldown ? m_pulldownTimes.Duration() : rtFrameDur;
+	m_filmRate = (bFilm || bPulldown) && rtPictureDur > 0 ? (float)UNITS / rtPictureDur : 0.0f;
 	const wchar_t* interpolationBypass = GetInterpolationBypass(rtPictureDur, bFilm);
 	if (m_bFrameInterpolation && m_bVPScalingAllowed) {
 		const bool bVPScaling = interpolationBypass != nullptr;
@@ -2559,9 +2569,12 @@ HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 	}
 	m_bFilmPicture = false;
 	if (!interpolationBypass) {
-		hr = RenderInterpolated(rtStart, rtFrameDur);
+		if (bPulldown) {
+			m_rtStart += m_pulldownTimes.Delay();
+		}
+		hr = RenderInterpolated(m_rtStart, rtPictureDur);
 		const auto& schedule = m_interpolationSchedule;
-		m_rtSampleLead = rtFrameDur * (schedule.Num() - schedule.Next()) / schedule.Num();
+		m_rtSampleLead = rtPictureDur * (schedule.Num() - schedule.Next()) / schedule.Num() + GetEarliness() + SAMPLE_MARGIN + m_rtPreparation;
 		return hr;
 	}
 	m_rtSampleLead = 0;
@@ -2661,7 +2674,7 @@ bool CDX11VideoProcessor::DetectFilm(IMediaSample* pSample, const REFERENCE_TIME
 	const HRESULT hr = m_fieldMatcher.Add(m_pDevice, m_pDeviceContext, pTexture, ArraySlice, m_srcWidth, m_srcHeight, m_SampleFormat, rtStart, rtFrameDur);
 
 	// each step has to show something new, but not every sample completes a picture
-	return SUCCEEDED(hr) && m_fieldMatcher.Cadence().Locked() && !m_pFilter->m_Stepping;
+	return SUCCEEDED(hr) && m_fieldMatcher.Cadence().Locked() && !m_fieldMatcher.WholeFrames() && !m_pFilter->m_Stepping;
 }
 
 // Shows the film picture that this sample completes, if any, and the interpolated ones before it.
@@ -2685,7 +2698,7 @@ HRESULT CDX11VideoProcessor::RenderFilm(const REFERENCE_TIME rtStart, const REFE
 	const auto next = cadence.Next();
 	const auto& schedule = m_interpolationSchedule;
 	const REFERENCE_TIME rtNeeded = FieldTime(next.start) - rtPictureDur * (schedule.Num() - schedule.Next()) / schedule.Num()
-		- FILM_MARGIN * next.frames;
+		- GetEarliness() - (SAMPLE_MARGIN + m_rtPreparation) * next.frames;
 	m_rtSampleLead = std::max(0LL, rtStart + rtFrameDur - rtNeeded);
 
 	return hr;
@@ -2713,7 +2726,7 @@ HRESULT CDX11VideoProcessor::RenderInterpolated(const REFERENCE_TIME rtStart, co
 		m_pFilter->StreamTime(rtClock);
 	}
 
-	const REFERENCE_TIME rtEarly = m_uHalfRefreshPeriodMs * 10000LL; // Render() draws this much before the given time
+	const REFERENCE_TIME rtEarly = GetEarliness(); // Render() draws this much before the given time
 	auto& schedule = m_interpolationSchedule;
 	const int num = schedule.Num();
 	const int den = schedule.Den();

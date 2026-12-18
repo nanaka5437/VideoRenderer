@@ -6,6 +6,7 @@
 //   dib=FILE          displayedImage               snapshot=FILE       GetCurrentImage
 //   hdr=0|1 rtx=0|1   passthrough, RTX Video HDR   superres=N          Super Resolution
 //   delay=MS          extra time per Present()     upstream=MS         extra time before every sample
+//   readback=MS       time until the film detection can read its result, as on a slow GPU
 //   trace=FILE        write and clear the records  page=FILE           switch on in the settings page
 //   info              statistics                   registry            check loading and saving
 //   native            first command: let LAV decode on the GPU and hand over its textures
@@ -165,11 +166,76 @@ struct Recorder
     }
 } recorder;
 
+void *patch(IUnknown *object, int index, void *replacement)
+{
+    void **table = *reinterpret_cast<void ***>(object);
+    DWORD old;
+    if (!VirtualProtect(table + index, sizeof(void *), PAGE_EXECUTE_READWRITE, &old))
+        throw HRESULT_FROM_WIN32(GetLastError());
+    void *original = InterlockedExchangePointer(table + index, replacement);
+    VirtualProtect(table + index, sizeof(void *), old, &old);
+    return original;
+}
+
+void waitUntil(LONGLONG start, int ms)
+{
+    LARGE_INTEGER now, frequency;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&now);
+    const LONGLONG end = start + frequency.QuadPart * ms / 1000;
+    Sleep((DWORD)std::max(0LL, (end - now.QuadPart) * 1000 / frequency.QuadPart - 3)); // Sleep() alone is up to 1 ms too long
+    do
+        QueryPerformanceCounter(&now);
+    while (now.QuadPart < end);
+}
+
+// The film detection reads its result from a small buffer. If the GPU has not finished it yet, this takes longer.
+using MapFn = HRESULT(STDMETHODCALLTYPE *)(ID3D11DeviceContext *, ID3D11Resource *, UINT, D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE *);
+MapFn realMap = nullptr;
+std::atomic<int> readback{0}, waits{0};
+HRESULT STDMETHODCALLTYPE hookedMap(ID3D11DeviceContext *ctx, ID3D11Resource *resource, UINT index, D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE *map)
+{
+    const int ms = readback;
+    CComQIPtr<ID3D11Buffer> buffer(resource);
+    D3D11_BUFFER_DESC d{};
+    if (buffer)
+        buffer->GetDesc(&d);
+    if (ms && type == D3D11_MAP_READ && d.ByteWidth == 16)
+    {
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        HRESULT hr = realMap(ctx, resource, index, type, flags | D3D11_MAP_FLAG_DO_NOT_WAIT, map);
+        if (hr != DXGI_ERROR_WAS_STILL_DRAWING)
+            return hr;
+        ctx->Flush();
+        waits++;
+        waitUntil(now.QuadPart, ms);
+    }
+    return realMap(ctx, resource, index, type, flags, map);
+}
+
+// Each device context has its own table of functions, so this needs the one of the renderer.
+void hookMap(IDXGISwapChain *chain)
+{
+    CComPtr<ID3D11Device> device;
+    CComPtr<ID3D11DeviceContext> ctx;
+    if (FAILED(chain->GetDevice(IID_PPV_ARGS(&device))))
+        return;
+    device->GetImmediateContext(&ctx);
+    void *current = (*reinterpret_cast<void ***>(ctx.p))[14];
+    if (current == reinterpret_cast<void *>(&hookedMap))
+        return;
+    realMap = reinterpret_cast<MapFn>(current);
+    patch(ctx, 14, reinterpret_cast<void *>(&hookedMap));
+}
+
 using PresentFn = HRESULT(STDMETHODCALLTYPE *)(IDXGISwapChain *, UINT, UINT);
 PresentFn realPresent = nullptr;
 HRESULT STDMETHODCALLTYPE hookedPresent(IDXGISwapChain *chain, UINT interval, UINT flags)
 {
     recorder.add(chain);
+    if (readback)
+        hookMap(chain);
     if (int ms = recorder.delay)
         Sleep(ms);
     HRESULT hr = realPresent(chain, interval, flags);
@@ -185,30 +251,14 @@ HRESULT STDMETHODCALLTYPE hookedReceive(IMemInputPin *pin, IMediaSample *sample)
 {
     if (int ms = upstream)
     {
-        LARGE_INTEGER now, frequency;
-        QueryPerformanceFrequency(&frequency);
+        LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
-        const LONGLONG end = now.QuadPart + frequency.QuadPart * ms / 1000;
-        Sleep(std::max(0, ms - 3)); // Sleep() alone is up to 1 ms too long
-        do
-            QueryPerformanceCounter(&now);
-        while (now.QuadPart < end);
+        waitUntil(now.QuadPart, ms);
     }
     samples++;
     if (CComQIPtr<IMediaSampleD3D11>(sample))
         textures++;
     return realReceive(pin, sample);
-}
-
-void *patch(IUnknown *object, int index, void *replacement)
-{
-    void **table = *reinterpret_cast<void ***>(object);
-    DWORD old;
-    if (!VirtualProtect(table + index, sizeof(void *), PAGE_EXECUTE_READWRITE, &old))
-        throw HRESULT_FROM_WIN32(GetLastError());
-    void *original = InterlockedExchangePointer(table + index, replacement);
-    VirtualProtect(table + index, sizeof(void *), old, &old);
-    return original;
 }
 
 // All swap chains of the process share one virtual function table.
@@ -560,6 +610,8 @@ try
             recorder.delay = number;
         else if (command == L"upstream")
             upstream = number;
+        else if (command == L"readback")
+            readback = number;
         else if (command == L"page")
         {
             settingsPage(argv[1], ren, vr, text);
@@ -582,7 +634,8 @@ try
             CHECK(vr->GetVideoProcessorInfo(s));
             CHECK(qp->get_FramesDrawn(&drawn));
             CHECK(qp->get_FramesDroppedInRenderer(&dropped));
-            printf("%ls\ndrawn %d dropped %d\ndecoder textures %d of %d\n", s.c_str(), drawn, dropped, textures.load(), samples.load());
+            printf("%ls\ndrawn %d dropped %d\ndecoder textures %d of %d\nwaited %d times\n", s.c_str(), drawn, dropped, textures.load(), samples.load(),
+                   waits.load());
         }
         else
         {

@@ -12,6 +12,7 @@ constexpr UINT MIN_MOTION  = 4;      // blocks
 constexpr UINT MAX_COMBED  = 8;      // blocks, or this part of what the last picture change caused:
 constexpr UINT MAX_COMBED_PART = 10;
 constexpr UINT MAX_STRONG  = 4;      // blocks
+constexpr int  MIN_MARKS   = 10;     // frames. Encoders also mark single frames of film with 3 + 2 fields, if their fields match.
 }
 
 // CFilmCadence
@@ -89,6 +90,26 @@ CFilmCadence::Upcoming CFilmCadence::Next() const
 	return { frames, 2 * frames + Step(Position(2 * frames)).start };
 }
 
+// CPulldownTimes
+
+void CPulldownTimes::Add(REFERENCE_TIME time)
+{
+	if (time == m_time) return;
+	m_last[2] = m_last[1];
+	m_last[1] = m_last[0];
+	m_last[0] = time - m_time;
+	m_time = time;
+}
+
+bool CPulldownTimes::Found() const
+{
+	const REFERENCE_TIME field = Duration() * 2 / 5;
+	const REFERENCE_TIME tolerance = field / 4;
+	return field > UNITS / 63 && field < UNITS / 48
+		&& std::abs(m_last[0] - m_last[2]) < tolerance
+		&& std::abs(std::abs(m_last[0] - m_last[1]) - field) < tolerance;
+}
+
 // CFieldMatcher
 
 void CFieldMatcher::Release()
@@ -109,6 +130,7 @@ void CFieldMatcher::Reset()
 {
 	Release();
 	Forget();
+	m_marks = 0;
 	m_desc = {};
 	m_status = S_FALSE;
 }
@@ -116,6 +138,7 @@ void CFieldMatcher::Reset()
 void CFieldMatcher::Forget()
 {
 	m_count = 0;
+	m_pending = false;
 	m_cadence.Reset();
 }
 
@@ -216,13 +239,18 @@ void CFieldMatcher::Dispatch(ID3D11DeviceContext* ctx, int shader, bool across, 
 	ctx->CSSetShader(nullptr, nullptr, 0);
 }
 
-HRESULT CFieldMatcher::Measure(ID3D11DeviceContext* ctx)
+void CFieldMatcher::Measure(ID3D11DeviceContext* ctx)
 {
 	const UINT zero[4] = {};
 	ctx->ClearUnorderedAccessViewUint(m_countsUAV, zero);
 	Dispatch(ctx, CS_Comb, false, m_desc.Width / 16, m_desc.Height / 16);
 	ctx->CopyResource(m_staging, m_counts);
+	m_pending = true;
+}
 
+HRESULT CFieldMatcher::Judge(ID3D11DeviceContext* ctx)
+{
+	m_pending = false;
 	D3D11_MAPPED_SUBRESOURCE mapped;
 	const HRESULT hr = ctx->Map(m_staging, 0, D3D11_MAP_READ, 0, &mapped);
 	if (FAILED(hr)) return hr;
@@ -258,6 +286,8 @@ HRESULT CFieldMatcher::Add(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D1
 			Forget();
 		}
 	}
+	if (m_pending && FAILED(Judge(ctx))) Forget();
+	m_marks = format == D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE ? std::min(m_marks + 1, MIN_MARKS) : 0;
 	m_number = (m_number + 1) % 6;
 	m_count = std::min(m_count + 1, 2u);
 	m_time = time;
@@ -269,9 +299,13 @@ HRESULT CFieldMatcher::Add(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D1
 		// there is nothing to compare with yet
 		const float none[4] = {};
 		for (auto& combs : m_combs) ctx->ClearUnorderedAccessViewFloat(combs.uav, none);
+		m_whole = m_marks == MIN_MARKS;
 		return S_OK;
 	}
-	const HRESULT hr = Measure(ctx);
+	Measure(ctx);
+	m_whole = m_marks == MIN_MARKS && m_cadence.WholeFrames();
+	if (m_whole) return S_OK;
+	const HRESULT hr = Judge(ctx);
 	if (FAILED(hr)) Forget();
 	return hr;
 }

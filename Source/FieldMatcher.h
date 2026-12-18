@@ -31,6 +31,8 @@ public:
 	// The next picture after the latest frame: the number of frames until it is complete, and its time like above.
 	struct Upcoming { int frames; float start; };
 	Upcoming Next() const;
+	// Nothing indicates that a picture is spread over two frames.
+	bool WholeFrames() const { return !Locked() || (Period() == 2 && Picture() == Inside); }
 
 private:
 	static constexpr int PATTERNS = 7; // 5 phases of 3 + 2 fields, 2 phases of 2 fields
@@ -52,6 +54,23 @@ private:
 	int Position(int ahead) const { return Position(m_pattern, m_field + ahead); }
 	const Step_t& Step(int position) const { return StepOf(m_pattern, position); }
 	bool AddPair(const Pair& pair, int field);
+};
+
+// Film may also come as whole pictures that are shown for 3 and 2 fields in turn. Interpolated pictures between such times would be
+// unevenly spaced, so this finds the even ones. None is earlier than the original one.
+class CPulldownTimes
+{
+	REFERENCE_TIME m_time    = 0;
+	REFERENCE_TIME m_last[3] = {}; // how long the pictures before the latest one were shown, the latest of them first
+
+public:
+	// Adds the time of the next picture. A picture that is delivered again changes nothing.
+	void Add(REFERENCE_TIME time);
+	// The last pictures were shown for 3 and 2 fields in turn.
+	bool Found() const;
+	// The even duration of all pictures, and how much later the latest one has to be shown. Only valid if found.
+	REFERENCE_TIME Duration() const { return (m_last[0] + m_last[1]) / 2; }
+	REFERENCE_TIME Delay() const { return std::max(0LL, (m_last[1] - m_last[0]) / 2); }
 };
 
 // Keeps the last two frames of interlaced NV12, P010 or P016 video, measures their combing and restores the film pictures.
@@ -85,11 +104,15 @@ class CFieldMatcher
 	UINT m_count     = 0;       // frames without a gap
 	bool m_bottomFirst = false; // the bottom field is the earlier one
 	REFERENCE_TIME m_time = 0;
+	int  m_marks   = 0;         // consecutive frames marked as progressive, up to the number that is needed
+	bool m_whole   = false;
+	bool m_pending = false;     // the combing of the latest frame is not read yet
 	CFilmCadence m_cadence;
 
 	HRESULT Create(ID3D11Device* device);
 	void Release();
-	HRESULT Measure(ID3D11DeviceContext* ctx);
+	void Measure(ID3D11DeviceContext* ctx);
+	HRESULT Judge(ID3D11DeviceContext* ctx);
 	void Dispatch(ID3D11DeviceContext* ctx, int shader, bool across, UINT x, UINT y);
 
 public:
@@ -98,11 +121,14 @@ public:
 	// Keeps the device objects but not the frames, for use after a discontinuity.
 	void Forget();
 
-	// Copies the next frame and updates the cadence. Waits for the GPU. A frame that is delivered again changes nothing.
+	// Copies the next frame and updates the cadence. Waits for the GPU, except for whole pictures: they are shown in any case,
+	// and their result is read with the next frame. A frame that is delivered again changes nothing.
 	// Some frames of a mixed stream may be marked as progressive, they say nothing about the field order.
 	HRESULT Add(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2D* source, UINT slice, UINT width, UINT height,
 				D3D11_VIDEO_FRAME_FORMAT format, REFERENCE_TIME time, REFERENCE_TIME duration);
 	const CFilmCadence& Cadence() const { return m_cadence; }
+	// The frames have been marked as progressive for a while, and their fields do not contradict. So each of them is a picture.
+	bool WholeFrames() const { return m_whole; }
 	// Puts the picture together that the latest frame completes.
 	HRESULT Weave(ID3D11DeviceContext* ctx);
 	// The last picture. It is valid until the next call of Weave().
