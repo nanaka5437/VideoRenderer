@@ -292,3 +292,60 @@ fractions for 1440x1080 including warmup and partial edge tiles. Mixed
 counts intervals with at least two motion classes (24, 30, 60, stepped)
 each covering at least 5% of tiles. Neither class shares nor mixed counts
 measure accuracy against a production frame-rate label.
+
+
+## Motion-tracked history
+
+Use the adaptive build from the temporal test. Select --tracked 30 --stream
+1440 1080 for the tracked path. Run python trackcheck.py to check translation
+across tile boundaries, periodic holds, occlusion and reset. The original
+--regional and --temporal modes remain available.
+
+Each 8x8 block in the second image pulls history from the previous image
+using backward flow. A forward/reverse check, endpoint bounds and a luma
+residual gate reject unreliable matches. Two alternating half-float textures
+each have three stacked planes. They store the backward vector, age and
+10-bit change mask, sub-block remainder and smoothed velocity, then policy
+weights. The mask stores observed local changes along the estimated path,
+not duplicated frames from the future. Fractional travel is accumulated
+before selecting a predecessor. This is block tracking, without segmentation
+or persistent object IDs. Competing motions, textureless areas and occlusions
+can break a trajectory. The fixed-region policy remains the fallback.
+
+The midpoint reads the velocity at its estimated endpoint and only blends
+similar vectors. Synthesis uses interpolated tracked weights for sparse holds,
+periodic motion or weak samples in addition to the regional weights. These
+weights can increase suppression but cannot override a regional hold.
+A scene cut or an explicit reset invalidates the tracks. The full-resolution
+output still alternates originals and inserted midpoints.
+
+### results/tracked
+
+Use sequence.py and both C++ builds described under temporal interpolation.
+Run the following in an empty scratch folder with the six recordings in
+the same order and about 30 GB of free space.
+
+```bat
+memc.exe --regional 30 --sequence
+memc.exe --tracked 30 --sequence
+memc.exe --tracked 60 --sequence
+memc.exe --tracked 30 --paired
+sequence_score.exe --tracked
+python track_summary.py
+```
+
+For streaming, tracks.bin stores one row-major half4 per 8x8 block per
+interval (round dimensions up). Its components are backward dx, dy, age
+and update mask. The sequence traces tracked.bin and tracked-native.bin
+concatenate the same layout in the temporal test order. Retention counts
+moving blocks with nonzero vectors, excluding cuts. Age 1 is a restart,
+ages 2 to 10 are retained, age 10 fills the window. A long track is not
+proof of a correct match. Native 59.94p diagnostics are independent of
+the 29.97 to 59.94 interpolation and quality runs.
+
+Use ms, p95 and gpu3d for the paced comparison. The separate --paired
+pass eliminates per-frame CPU waits and uses disjoint-checked D3D11
+timestamps on resident clips. Each 30-interval clip is warmed up in both
+modes and timed in both orders. gpu_ms is the median of 12 batch means.
+gpu_ratio is the median of the 12 tracked/fixed ratios, not the ratio
+of the medians. The two timing protocols are not interchangeable.

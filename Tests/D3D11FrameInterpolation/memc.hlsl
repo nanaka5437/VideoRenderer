@@ -229,6 +229,85 @@ float4 readFlow(float2 p,float2 grid) {
     return flow.SampleLevel(linearClamp,p/(8*grid),0);
 }
 
+#ifdef TRACKING
+// Each block on B pulls its predecessor from A. Plane 0 stores backward
+// displacement, age and a ten-bit update mask (exact in binary16).
+// Plane 1 carries the sub-block remainder and filtered backward velocity.
+// Plane 2 contains continuous confidence and synthesis weights.
+Texture2D<float4> tracks : register(t8);
+RWTexture2D<float4> updated : register(u5);
+
+[numthreads(8,8,1)]
+void follow(uint3 id:SV_DispatchThreadID) {
+    uint w,h,gw,gh;
+    a.GetDimensions(w,h); flow.GetDimensions(gw,gh);
+    uint2 q=id.xy;
+    if(any(q>=uint2(gw,gh))) return;
+    uint2 dy=uint2(0,gh);
+    float2 size=float2(w,h);
+    float2 center=min(q*8+4,size-0.5);
+    float2 back=flow[q].zw;
+    float2 pos=center+back;
+    float2 grid=float2(gw,gh);
+    float2 fwd=flow.SampleLevel(linearClamp,pos/(8*grid),0).xy;
+    float residual=0,change=0;
+    [unroll] for(int i=0;i<16;i++) {
+        float2 p=(q*8+uint2(i%4,i/4)*2+1)/size;
+        float y=b.SampleLevel(linearClamp,p,0);
+        change+=abs(y-a.SampleLevel(linearClamp,p,0));
+        residual+=abs(y-a.SampleLevel(linearClamp,p+back/size,0));
+    }
+    change*=255.0/16;
+    residual*=255.0/16;
+    float roundTrip=length(fwd+back)/(1+0.04*length(back));
+    float certainty=(1-smoothstep(0.6,4,roundTrip))*(1-smoothstep(4,20,residual));
+    bool cut=sceneCut[uint2(0,0)]>0.5;
+    bool valid=!cut && all(pos>=0) && all(pos<size) && certainty>0.2 && residual<=change+1;
+
+    // Carry fractional motion instead of rounding every interval to a tile.
+    int2 nearCell=clamp(int2(floor(pos/8)),int2(0,0),int2(gw,gh)-1);
+    float2 drift=tracks[nearCell+int2(dy)].xy;
+    float2 travel=back+drift;
+    int2 offset=int2(round(travel/8));
+    int2 source=int2(q)+offset;
+    valid=valid && all(source>=0) && all(source<int2(gw,gh));
+    source=clamp(source,int2(0,0),int2(gw,gh)-1);
+    float4 old=tracks[source];
+    float2 prior=tracks[source+int2(dy)].zw;
+    valid=valid && old.z>0;
+    float2 remainder=valid ? travel-8*offset : 0;
+    float2 velocity=back;
+    if(valid && dot(back,prior)>0)
+        velocity=lerp(back,prior,0.35*certainty*(1-smoothstep(0.5,3,length(prior-back))));
+
+    int age=cut ? 0 : (valid ? min(10,1+(int)old.z) : 1);
+    bool changed=change>max(0.85,1.4*residual) || change>5;
+    int bits=cut ? 0 : (((valid ? (int)old.w : 0)<<1)&1023) | (changed?1:0);
+    bool step=false,film=false;
+    if(age==10 && bits!=0 && bits!=1023) {
+        int cycle=bits&31;
+        film=(INPUT_RATE==60 && (bits==341 || bits==682)) ||
+             (cycle==(bits>>5) && ((INPUT_RATE==30 && countbits(cycle)==4) ||
+              (INPUT_RATE==60 && (cycle==5 || cycle==10 || cycle==20 || cycle==9 || cycle==18))));
+        [unroll] for(int k=2;k<=5;k++) {
+            int low=(1<<(10-k))-1;
+            if(!film && (bits&low)==((bits>>k)&low) && countbits(bits&((1<<k)-1))==1)
+                step=true;
+        }
+    }
+    float weight=valid ? certainty*saturate((age-1)/4.0) : 0;
+    float damp=(!changed && change<1.5) ? weight : 0;
+    updated[q]=float4(back,age,bits);
+    updated[q+dy]=float4(remainder,velocity);
+    updated[q+2*dy]=float4(weight,step && changed ? weight : 0,film ? weight : 0,damp);
+}
+
+float4 tracked(float2 p,float2 grid,float plane) {
+    float2 t=clamp(p/8,0.5,grid-0.5);
+    return tracks.SampleLevel(linearClamp,(t+float2(0,plane*grid.y))/(grid*float2(1,3)),0);
+}
+#endif
+
 // Re-anchor endpoint motion on the missing time slice. Evaluate symmetric
 // forward/backward warps against each other before interpolating the field.
 [numthreads(16,1,1)]
@@ -287,6 +366,14 @@ void midpoint(uint3 block:SV_GroupID,uint i:SV_GroupIndex) {
         if(any(min(left,right)<0)||any(max(left,right)>=float2(w,h))) confidence=0;
 #ifdef TEMPORAL
         best=stabilize(center,grid,best,confidence);
+#ifdef TRACKING
+        float2 target=center+0.5*best;
+        float2 filtered=-tracked(target,grid,1).zw;
+        float agree=1-smoothstep(0.3,2.0,length(filtered-best));
+        float evidence=tracked(target,grid,2).x;
+        if(dot(best,filtered)>0)
+            best=lerp(best,filtered,0.45*evidence*agree*confidence);
+#endif
         if(cadenceAt(center).z>0) confidence=0;
 #endif
         vectors[block.xy]=float4(best,confidence,length(best));
@@ -343,6 +430,12 @@ void synth(uint3 id:SV_DispatchThreadID) {
     float2 q=clamp(p/64,0.5,tiles-0.5);
     float3 policy=history.SampleLevel(linearClamp,
         (q+float2(1,tiles.y))/float2(tiles.x+1,11*tiles.y),0).yzw;
+#ifdef TRACKING
+    // Follow the point on B corresponding to the midpoint. Ambiguous
+    // tracks retain the fixed region policy rather than crossing edges.
+    float4 influence=tracked(p+delta,float2(gw,gh),2);
+    policy=max(policy,influence.wyz);
+#endif
     float hold=policy.y;
     trust*=(1-policy.x)*lerp(1,lerp(0.18,0.85,m.z),policy.z);
 #else

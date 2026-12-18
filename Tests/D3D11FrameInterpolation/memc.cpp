@@ -123,7 +123,8 @@ static ComPtr<ID3D11DeviceContext> ctx;
 using Shader = ComPtr<ID3D11ComputeShader>;
 using Query = ComPtr<ID3D11Query>;
 static bool temporal = false, regional = false;
-static Shader regions;
+static Shader regions, follow;
+static bool tracking = false;
 static const char *inputRate = "30";
 static Shader detect, down, first, searchCS, mid, synth;
 
@@ -142,6 +143,8 @@ Shader compile(const char *entry, bool coarse = false)
 #if defined(ADAPTIVE) || defined(ADAPTIVE_STRONG)
     defs[n++] = {"ADAPTIVE", "1"};
 #endif
+    if (tracking)
+        defs[n++] = {"TRACKING", "1"};
     if (regional)
         defs[n++] = {"REGIONAL", "1"};
     if (temporal)
@@ -251,16 +254,26 @@ struct Interpolator
         Tex a, b, mv;
     } levels[4];
     Tex middle, cut, previous, history, next;
+    Tex tracks, updated;
     UINT columns = 1, rows = 1;
     void saveTrace(std::ostream &out)
     {
-        history.save(out, 16 * columns, rows);
+        if (tracking)
+        {
+            D3D11_TEXTURE2D_DESC d;
+            tracks.data->GetDesc(&d);
+            tracks.save(out, 8 * d.Width, d.Height / 3);
+        }
+        else
+            history.save(out, 16 * columns, rows);
     }
     void reset()
     {
         if (!temporal)
             return;
         const float zeros[4]{};
+        if (tracking)
+            ctx->ClearUnorderedAccessViewFloat(tracks.uav.Get(), zeros);
         ctx->ClearUnorderedAccessViewFloat(history.uav.Get(), zeros);
         ctx->ClearUnorderedAccessViewFloat(previous.uav.Get(), zeros);
     }
@@ -275,6 +288,11 @@ struct Interpolator
         middle.make(divUp(w, 8), divUp(h, 8), DXGI_FORMAT_R16G16B16A16_FLOAT);
         if (temporal)
         {
+            if (tracking)
+            {
+                tracks.make(divUp(w, 8), 3 * divUp(h, 8), DXGI_FORMAT_R16G16B16A16_FLOAT);
+                updated.make(divUp(w, 8), 3 * divUp(h, 8), DXGI_FORMAT_R16G16B16A16_FLOAT);
+            }
             previous.make(divUp(w, 8), divUp(h, 8), DXGI_FORMAT_R16G16B16A16_FLOAT);
             if (regional)
             {
@@ -337,14 +355,25 @@ struct Interpolator
             SR views[] = {history.srv.Get(), previous.srv.Get()};
             ctx->CSSetShaderResources(6, 2, views);
         }
+        if (tracking)
+        {
+            ctx->CSSetShaderResources(8, 1, tracks.srv.GetAddressOf());
+            ctx->CSSetUnorderedAccessViews(5, 1, updated.uav.GetAddressOf(), nullptr);
+            dispatch(follow, divUp(full.w, 64), divUp(full.h, 64), full.a, full.b, &full.mv, nullptr, nullptr,
+                     nullptr, nullptr, nullptr, &cut);
+            UA empty = nullptr;
+            ctx->CSSetUnorderedAccessViews(5, 1, &empty, nullptr);
+            std::swap(tracks, updated);
+            ctx->CSSetShaderResources(8, 1, tracks.srv.GetAddressOf());
+        }
         dispatch(mid, divUp(full.w, 8), divUp(full.h, 8), full.a, full.b, &full.mv, nullptr, nullptr,
                  &middle);
         dispatch(synth, divUp(full.w, 16), divUp(full.h, 16), full.a, full.b, &middle, &result.y, nullptr,
                  nullptr, &pair, &result.uv, &cut);
         if (temporal)
         {
-            SR empty[2]{};
-            ctx->CSSetShaderResources(6, 2, empty);
+            SR empty[3]{};
+            ctx->CSSetShaderResources(6, 3, empty);
             std::swap(middle, previous);
         }
     }
@@ -485,12 +514,18 @@ void test(UINT w, UINT h, FILE *csv, bool bench)
 // Consecutive, independent clips. Keep withheld pictures off the GPU.
 void sequences()
 {
-    const std::string prefix = regional ? "regional" : temporal ? "temporal" : "adaptive";
+    const std::string prefix = tracking   ? "tracked"
+                               : regional ? "regional"
+                               : temporal ? "temporal"
+                                          : "adaptive";
     const bool native = std::string(inputRate) == "60";
     if (temporal && !native && std::string(inputRate) != "30")
         throw E_INVALIDARG;
     const bool extended = GetFileAttributesW(L"long.seq") != INVALID_FILE_ATTRIBUTES;
-    const std::string label = native ? (regional ? "regional-native" : "native") : prefix;
+    const std::string label = native ? (tracking   ? "tracked-native"
+                                        : regional ? "regional-native"
+                                                   : "native")
+                                     : prefix;
     std::ofstream trace;
     if (temporal)
         trace.open(label + ".bin", std::ios::binary);
@@ -621,7 +656,7 @@ void stream(UINT w, UINT h)
     out.write((char *)buf.data(), bytes);
     std::ofstream trace;
     if (temporal)
-        trace.open(regional ? "regions.bin" : "cadence.bin", std::ios::binary);
+        trace.open(tracking ? "tracks.bin" : regional ? "regions.bin" : "cadence.bin", std::ios::binary);
     int n = 1;
     while (in.read((char *)buf.data(), bytes))
     {
@@ -639,6 +674,74 @@ void stream(UINT w, UINT h)
         throw E_FAIL;
     printf("%d -> %d frames at %ux%u\n", n, 2 * n - 1, w, h);
 }
+// Alternate both policies over each resident 30-pair clip, reversing order
+// on the second pass. Only midpoint and synthesis consume tracked data.
+void pairedTiming()
+{
+    if (!tracking || std::string(inputRate) != "30")
+        throw E_INVALIDARG;
+    Shader trackedMid = mid, trackedSynth = synth;
+    tracking = false;
+    Shader fixedMid = compile("midpoint"), fixedSynth = compile("synth");
+    tracking = true;
+    std::ofstream out("tracked-paired.csv");
+    out << "width,height,clip,pass,order,method,gpu_ms_per_pair\n";
+    auto disjoint = query(D3D11_QUERY_TIMESTAMP_DISJOINT);
+    auto start = query(D3D11_QUERY_TIMESTAMP), end = query(D3D11_QUERY_TIMESTAMP);
+    for (auto [w, h] : std::vector<std::pair<UINT, UINT>>{
+             {720, 480}, {960, 540}, {1280, 720}, {1440, 1080}, {1920, 1080}, {2560, 1440}, {3840, 2160}})
+    {
+        std::ifstream in(std::to_string(w) + ".seq", std::ios::binary);
+        Bytes bytes(size_t(w) * h * 3 / 2);
+        Interpolator engine(w, h);
+        std::vector<Frame> frames(31);
+        for (auto &frame : frames)
+            frame.make(w, h);
+        for (int clip = 0; clip < 6; clip++)
+        {
+            for (size_t i = 0; i < frames.size(); ++i)
+            {
+                if (i)
+                    in.seekg(bytes.size(), std::ios::cur);
+                if (!in.read((char *)bytes.data(), bytes.size()))
+                    throw E_FAIL;
+                frames[i].upload(bytes.data(), w, h);
+            }
+            for (int pass = -1; pass < 2; pass++)
+                for (int order = 0; order < 2; order++)
+                {
+                    tracking = (order == (pass == 1 ? 0 : 1));
+                    mid = tracking ? trackedMid : fixedMid;
+                    synth = tracking ? trackedSynth : fixedSynth;
+                    engine.reset();
+                    ctx->Begin(disjoint.Get());
+                    ctx->End(start.Get());
+                    for (int j = 0; j < 30; j++)
+                    {
+                        Pair p{frames[j], frames[j + 1]};
+                        engine.run(p);
+                    }
+                    ctx->End(end.Get());
+                    ctx->End(disjoint.Get());
+                    auto info = waitFor<D3D11_QUERY_DATA_TIMESTAMP_DISJOINT>(disjoint);
+                    if (info.Disjoint || !info.Frequency)
+                        throw E_FAIL;
+                    double ms =
+                        1000.0 * (waitFor<UINT64>(end) - waitFor<UINT64>(start)) / info.Frequency / 30;
+                    if (pass >= 0)
+                        out << w << ',' << h << ',' << clip << ',' << pass << ',' << order << ','
+                            << (tracking ? "tracked" : "regional") << ',' << ms << '\n';
+                }
+            tracking = true;
+        }
+        if (!out)
+            throw E_FAIL;
+        printf("paired %u complete\n", w);
+    }
+    mid = trackedMid;
+    synth = trackedSynth;
+}
+
 int main(int argc, char **argv)
 try
 {
@@ -662,12 +765,14 @@ try
     ComPtr<ID3D11SamplerState> sampler;
     CHECK(device->CreateSamplerState(&sd, &sampler));
     ctx->CSSetSamplers(0, 1, sampler.GetAddressOf());
-    if (argc >= 3 && (std::string(argv[1]) == "--temporal" || std::string(argv[1]) == "--regional"))
+    if (argc >= 3 && (std::string(argv[1]) == "--temporal" || std::string(argv[1]) == "--regional" ||
+                      std::string(argv[1]) == "--tracked"))
     {
 #if !defined(ADAPTIVE) && !defined(ADAPTIVE_STRONG)
         throw E_INVALIDARG;
 #endif
-        regional = std::string(argv[1]) == "--regional";
+        tracking = std::string(argv[1]) == "--tracked";
+        regional = tracking || std::string(argv[1]) == "--regional";
         temporal = true;
         inputRate = argv[2];
         if (std::string(inputRate) != "24" && std::string(inputRate) != "30" &&
@@ -680,12 +785,19 @@ try
     }
     if (regional)
         regions = compile("classifyRegion");
+    if (tracking)
+        follow = compile("follow");
     detect = compile("detect");
     down = compile("down");
     first = compile("search", true);
     searchCS = compile("search");
     mid = compile("midpoint");
     synth = compile("synth");
+    if (argc == 2 && std::string(argv[1]) == "--paired")
+    {
+        pairedTiming();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--sequence")
     {
         timeBeginPeriod(1);
