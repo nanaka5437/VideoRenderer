@@ -1,3 +1,21 @@
+
+#ifdef UNPACK_FLOW
+Texture2D<int2> forward4 : register(t0);
+Texture2D<int2> backward4 : register(t1);
+RWTexture2D<float4> converted : register(u2);
+[numthreads(8,8,1)]
+void unpackFlow(uint3 id:SV_DispatchThreadID){
+ uint w,h; forward4.GetDimensions(w,h);
+ if(any(2*id.xy>=uint2(w,h)))return;
+ float4 sum=0;
+ [unroll] for(uint j=0;j<4;j++){
+ uint2 q=min(id.xy*2+uint2(j%2,j/2),uint2(w,h)-1);
+ sum+=float4(forward4[q],backward4[q]);
+ }
+ // S10.5 in pixels, four 4x4 vectors per 8x8 block.
+ converted[id.xy]=sum/128.0;
+}
+#else
 // Compile once per entry point (cs_5_0). Coordinates in luma pixels.
 Texture2D<float> a : register(t0);
 Texture2D<float> b : register(t1);
@@ -156,3 +174,12 @@ void synth(uint3 id:SV_DispatchThreadID) {
         uvOut[id.xy/2]=lerp((ca[id.xy/2]+cb[id.xy/2])*0.5,cc,trust);
     }
 }
+
+[numthreads(16,16,1)]
+void packLuma(uint3 id:SV_DispatchThreadID){
+ uint w,h; a.GetDimensions(w,h);
+ if(any(id.xy>=uint2(w,h)))return;
+ yOut[id.xy]=a[id.xy];
+ second[id.xy]=b[id.xy];
+}
+#endif

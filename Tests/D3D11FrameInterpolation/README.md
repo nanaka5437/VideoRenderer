@@ -75,3 +75,59 @@ past the next scheduled tick. No decoding, upload, readback, display, audio
 or CNN upscaling is included. GPU clocks are not locked. The results folder
 combines three full runs using medians of the three timing statistics and of
 the nine 3D engine load readings. Clock variation can reverse close rankings.
+
+
+## NVIDIA Optical Flow comparison
+
+The original CS experiment above remains the default. Build one variant per
+scratch directory. Use the same .pair, .ref and clips.json files for all.
+For NVOF use the Optical Flow SDK 5.0 interface headers nvOpticalFlowCommon.h
+and nvOpticalFlowD3D11.h on the include path. The tested MIT headers are
+[here](https://github.com/jp7677/dxvk-nvapi/tree/1e0dc821639b505bd0a950e37074eb3a5d32efd0/inc/nvofapi).
+See the [NVIDIA guide](https://docs.nvidia.com/video-technologies/optical-flow-sdk/nvofa-programming-guide/index.html).
+Use a supported NVIDIA GPU as the default D3D11 adapter. There is no fallback
+on init, registration or execution failure.
+
+```bat
+rem Medium
+cl /nologo /std:c++20 /MT /EHsc /O2 /W4 /D_CRT_SECURE_NO_WARNINGS /DUSE_NVOF memc.cpp
+rem Fast
+cl /nologo /std:c++20 /MT /EHsc /O2 /W4 /D_CRT_SECURE_NO_WARNINGS /DUSE_NVOF /DOFA_FAST memc.cpp
+```
+
+For optional secondary device-wide counters add /DMEASURE_OFA and put the CUDA
+Toolkit include and lib/x64 directories on INCLUDE and LIB respectively.
+This uses NVML device 0, which must match the selected adapter for comparison.
+Without NVML ofa_device is -1. The main comparison uses process-specific
+Windows GPU Engine counters. A missing WDDM engine also reads as zero.
+
+Both variants copy luma into shared NV12 textures with neutral chroma.
+Private textures failed the 8-pixel synthetic motion test on this driver.
+One bidirectional NVOF call per pair writes two signed S10.5 fields on a
+4x4 grid. Temporal hints are disabled because the input pairs need not
+be consecutive. Compute averages four vectors per direction to match the
+original 8x8 grid, replicating the edge on partial blocks. The cut detector,
+midpoint refinement, warp, chroma and blending are shared. The comparison
+includes packing and conversion. The probe still needs the next input frame.
+
+### results/optical-flow
+
+Each backend was timed in a separate run at stock dynamic clocks, with the
+same 18 resident pairs per resolution. Each of three trials lasts about
+three seconds. Sample size is small and the driver can change clocks.
+The table uses elapsed wall time from dispatch submission through completion
+of a D3D11 event per midpoint at 29.97 Hz. The timestamp batch columns are
+supplementary because multiple engines may overlap. Median and p95 in
+overview.csv are medians of the three per-trial statistics. The engine
+percentages are separate, never additive. A miss is a missed 33.37 ms
+processing deadline, not a measured player drop.
+
+- timings.csv contains all paced trials. For Medium all active counters
+  outside 3D, decode and copy were confirmed as engtype_OFA_0 in the log
+  and separated into ofa_process. Fast uses the explicit OFA counter.
+- overview.csv uses step 1. wins_vs_cs counts strictly lower frame MSE.
+- quality.csv and frames.csv contain the two spacings and the per-pair
+  metrics. The memc label in score.py is renamed CS, Fast or Medium.
+- continuous.csv contains 90 reconstructed frames per recording per method
+  aggregated at 1440x1080. The held and blended controls use the same frames.
+  These areas overlap the pair tests. All 4K data comes from scaled HD.

@@ -1,4 +1,9 @@
 #define NOMINMAX
+#include <bit>
+#ifdef MEASURE_OFA
+#include <nvml.h>
+#pragma comment(lib, "nvml.lib")
+#endif
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -41,8 +46,30 @@ struct Load
 {
     PDH_HQUERY query{};
     PDH_HCOUNTER counter{};
+    double ofa = 0;
+    int samples = 0;
+#ifdef MEASURE_OFA
+    nvmlDevice_t card{};
+    bool initialized = false;
+#endif
+    void sample()
+    {
+#ifdef MEASURE_OFA
+        unsigned value, period;
+        if (card && nvmlDeviceGetOfaUtilization(card, &value, &period) == NVML_SUCCESS)
+        {
+            ofa += value;
+            samples++;
+        }
+#endif
+    }
     Load()
     {
+#ifdef MEASURE_OFA
+        initialized = nvmlInit_v2() == NVML_SUCCESS;
+        if (initialized)
+            nvmlDeviceGetHandleByIndex_v2(0, &card);
+#endif
         CHECK(PdhOpenQueryW(nullptr, 0, &query));
         CHECK(PdhAddEnglishCounterW(query, L"\\GPU Engine(*)\\Utilization Percentage", 0, &counter));
         CHECK(PdhCollectQueryData(query));
@@ -50,6 +77,10 @@ struct Load
     ~Load()
     {
         PdhCloseQuery(query);
+#ifdef MEASURE_OFA
+        if (initialized)
+            nvmlShutdown();
+#endif
     }
     void report(FILE *gpu)
     {
@@ -61,7 +92,7 @@ struct Load
         auto items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W *>(data.data());
         CHECK(PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bytes, &count, items));
         auto prefix = L"pid_" + std::to_wstring(GetCurrentProcessId()) + L"_";
-        double graphics = 0, decode = 0, copy = 0, other = 0;
+        double graphics = 0, decode = 0, copy = 0, other = 0, optical = 0;
         for (DWORD i = 0; i < count; ++i)
         {
             std::wstring name = items[i].szName;
@@ -74,13 +105,16 @@ struct Load
                 decode += v;
             else if (name.find(L"engtype_Copy") != std::wstring::npos)
                 copy += v;
+            else if (name.find(L"engtype_OFA") != std::wstring::npos)
+                optical += v;
             else if (v > 0)
             {
                 other += v;
                 printf("other %ls %.3f\n", name.c_str(), v);
             }
         }
-        fprintf(gpu, "%.3f,%.3f,%.3f,%.3f\n", graphics, decode, copy, other);
+        fprintf(gpu, "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d\n", graphics, decode, copy, other, optical,
+                samples ? ofa / samples : -1, samples);
     }
 };
 
@@ -93,9 +127,10 @@ static Shader detect, down, first, searchCS, mid, synth;
 Shader compile(const char *entry, bool coarse = false)
 {
     ComPtr<ID3DBlob> code, errors;
-    D3D_SHADER_MACRO defs[] = {{"FIRST", "1"}, {nullptr, nullptr}};
-    HRESULT hr = D3DCompileFromFile(L"memc.hlsl", coarse ? defs : nullptr, nullptr, entry, "cs_5_0",
-                                    D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
+    D3D_SHADER_MACRO defs[] = {{coarse ? "FIRST" : "UNPACK_FLOW", "1"}, {nullptr, nullptr}};
+    HRESULT hr =
+        D3DCompileFromFile(L"memc.hlsl", (coarse || std::string(entry) == "unpackFlow") ? defs : nullptr,
+                           nullptr, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
     if (errors)
         fprintf(stderr, "%s", (const char *)errors->GetBufferPointer());
     CHECK(hr);
@@ -182,8 +217,14 @@ UINT divUp(UINT n, UINT d)
 {
     return (n + d - 1) / d;
 }
+#ifdef USE_NVOF
+#include "OpticalFlow.h"
+#endif
 struct Interpolator
 {
+#ifdef USE_NVOF
+    OpticalFlow of;
+#endif
     struct Level
     {
         UINT w, h;
@@ -193,6 +234,9 @@ struct Interpolator
     Frame result;
     Interpolator(UINT w, UINT h)
     {
+#ifdef USE_NVOF
+        of.init(w, h);
+#endif
         result.make(w, h, true);
         cut.make(1, 1, DXGI_FORMAT_R8_UNORM);
         middle.make(divUp(w, 8), divUp(h, 8), DXGI_FORMAT_R16G16B16A16_FLOAT);
@@ -222,12 +266,16 @@ struct Interpolator
             dispatch(down, divUp(l.w, 16), divUp(l.h, 16), prev.a, prev.b, nullptr, &l.a, &l.b, nullptr);
         }
         dispatch(detect, 1, 1, levels[3].a, levels[3].b, nullptr, &cut, nullptr, nullptr);
+#ifdef USE_NVOF
+        of.run(full.a, full.b, full.mv);
+#else
         for (int i = 3; i >= 0; --i)
         {
             auto &l = levels[i];
             dispatch(i == 3 ? first : searchCS, divUp(l.w, 8), divUp(l.h, 8), l.a, l.b,
                      i == 3 ? nullptr : &levels[i + 1].mv, nullptr, nullptr, &l.mv);
         }
+#endif
         dispatch(mid, divUp(full.w, 8), divUp(full.h, 8), full.a, full.b, &full.mv, nullptr, nullptr,
                  &middle);
         dispatch(synth, divUp(full.w, 16), divUp(full.h, 16), full.a, full.b, &middle, &result.y, nullptr,
@@ -343,12 +391,17 @@ void test(UINT w, UINT h, FILE *csv, bool bench)
         Load load;
         auto start = Clock::now();
         int misses = 0;
+        std::vector<double> latency;
         const int n = 90;
         for (int i = 0; i < n; i++)
         {
             auto deadline = start + std::chrono::microseconds(1001000LL * (i + 1) / 30);
+            auto t = Clock::now();
             render(i);
             barrier();
+            latency.push_back(std::chrono::duration<double, std::milli>(Clock::now() - t).count());
+            if (i >= 29 && i % 6 == 5)
+                load.sample();
             if (Clock::now() > deadline)
                 misses++;
             std::this_thread::sleep_until(deadline);
@@ -356,6 +409,8 @@ void test(UINT w, UINT h, FILE *csv, bool bench)
         double wall = std::chrono::duration<double>(Clock::now() - start).count();
         fprintf(csv, "%u,%u,%d,%zu,%.5f,%.5f,%.4f,%d,", w, h, trial + 1, times.size(),
                 times[times.size() / 2], times[(times.size() * 95 - 1) / 100], n / wall, misses);
+        std::sort(latency.begin(), latency.end());
+        fprintf(csv, "%.5f,%.5f,", latency[n / 2], latency[(n * 95 - 1) / 100]);
         load.report(csv);
         fflush(csv);
     }
@@ -433,8 +488,8 @@ try
     if (bench && !csv)
         throw E_FAIL;
     if (csv)
-        fprintf(csv,
-                "width,height,trial,timestamps,median_ms,p95_ms,paced_hz,misses,gpu3d,decode,copy,other\n");
+        fprintf(csv, "width,height,trial,timestamps,median_ms,p95_ms,paced_hz,misses,wall_ms,wall_p95,gpu3d,"
+                     "decode,copy,other,ofa_process,ofa_device,ofa_samples\n");
     timeBeginPeriod(1);
     for (auto [w, h] : std::vector<std::pair<UINT, UINT>>{
              {720, 480}, {960, 540}, {1280, 720}, {1440, 1080}, {1920, 1080}, {2560, 1440}, {3840, 2160}})
