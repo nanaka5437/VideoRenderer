@@ -12,8 +12,13 @@ def main(play, baseline, current, lav):
     def run(label, renderer, case, suite, width=1920, height=1080):
         clip = case if case in {"sdr10", "hdr10", "hlg"} else "chart4"
         prefix = f"{label}-{case}-"
-        subprocess.run([play, renderer, lav, str(Path(clip + ".ts").resolve()),
-                        str(width), str(height), "0", prefix, suite], check=True, timeout=60)
+        command = [play, renderer, lav, str(Path(clip + ".ts").resolve()),
+                   str(width), str(height), "0", prefix, suite]
+        result = subprocess.run(command, stdout=subprocess.PIPE, timeout=60)
+        sys.stdout.buffer.write(result.stdout)
+        result.check_returncode()
+        if clip != "chart4" and b"renderer input 30313050" not in result.stdout:
+            raise ValueError(f"{case}: expected P010 at the renderer input")
 
     for label, renderer in (("base", baseline), ("current", current)):
         for case in ("legacy", "vp", "dx9"):
