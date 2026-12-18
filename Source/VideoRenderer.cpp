@@ -53,6 +53,7 @@
 #define OPT_InterpolateAt50pct             L"InterpolateAt50pct"
 #define OPT_Dither                         L"Dither"
 #define OPT_DeintBlend                     L"DeinterlaceBlend"
+#define OPT_FrameInterpolation             L"FrameInterpolation"
 #define OPT_SwapEffect                     L"SwapEffect"
 #define OPT_ExclusiveFullscreen            L"ExclusiveFullscreen"
 #define OPT_VBlankBeforePresent            L"VBlankBeforePresent"
@@ -257,6 +258,9 @@ CMpcVideoRenderer::CMpcVideoRenderer(LPUNKNOWN pUnk, HRESULT* phr)
 		}
 		if (ERROR_SUCCESS == key.QueryDWORDValue(OPT_DeintBlend, dw)) {
 			m_Sets.bDeintBlend = !!dw;
+		}
+		if (ERROR_SUCCESS == key.QueryDWORDValue(OPT_FrameInterpolation, dw)) {
+			m_Sets.bFrameInterpolation = !!dw;
 		}
 		if (ERROR_SUCCESS == key.QueryDWORDValue(OPT_SwapEffect, dw)) {
 			m_Sets.iSwapEffect = discard<int>(dw, SWAPEFFECT_Flip, SWAPEFFECT_Discard, SWAPEFFECT_Flip);
@@ -1393,6 +1397,7 @@ STDMETHODIMP CMpcVideoRenderer::SaveSettings()
 		key.SetDWORDValue(OPT_InterpolateAt50pct,  m_Sets.bInterpolateAt50pct);
 		key.SetDWORDValue(OPT_Dither,              m_Sets.bUseDither);
 		key.SetDWORDValue(OPT_DeintBlend,          m_Sets.bDeintBlend);
+		key.SetDWORDValue(OPT_FrameInterpolation,  m_Sets.bFrameInterpolation);
 		key.SetDWORDValue(OPT_SwapEffect,          m_Sets.iSwapEffect);
 		key.SetDWORDValue(OPT_ExclusiveFullscreen, m_Sets.bExclusiveFS);
 		key.SetDWORDValue(OPT_VBlankBeforePresent, m_Sets.bVBlankBeforePresent);

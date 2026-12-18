@@ -66,6 +66,7 @@
     <ClInclude Include="CnnModels\broadcast.h" />
     <ClInclude Include="CnnModels\adaptive.h" />
     <None Include="Cnn.hlsl" />
+    <None Include="FrameInterpolator.hlsl" />
     <None Include="CnnCombine.hlsl" />
     <ClCompile Include="..\external\darkmodelib\src\Darkmodelib.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -115,6 +116,8 @@
     <ClCompile Include="Shaders.cpp" />
     <ClCompile Include="CnnUpscaler.cpp" />
     <ClInclude Include="CnnUpscaler.h" />
+    <ClCompile Include="FrameInterpolator.cpp" />
+    <ClInclude Include="FrameInterpolator.h" />
     <ClCompile Include="stdafx.cpp">
       <PrecompiledHeader>Create</PrecompiledHeader>
     </ClCompile>
@@ -203,5 +206,20 @@
     <Exec Command="$(CnnFxc) /T cs_5_0 /D BROADCAST=1 /Vn cnn_tv /Fh &quot;$(IntDir)cnn_tv.h&quot; Cnn.hlsl" />
     <Exec Command="$(CnnFxc) /T cs_5_0 /D ADAPTIVE=1 /Vn cnn_adaptive /Fh &quot;$(IntDir)cnn_adaptive.h&quot; Cnn.hlsl" />
     <Exec Command="$(CnnFxc) /T ps_5_0 /Vn cnn_combine /Fh &quot;$(IntDir)cnn_combine.h&quot; CnnCombine.hlsl" />
+  </Target>
+  <Target Name="CompileInterpolatorShaders" BeforeTargets="ClCompile"
+          Inputs="$(ProjectDir)FrameInterpolator.hlsl;$(MSBuildProjectFullPath)"
+          Outputs="$(IntDir)memc_luma.h;$(IntDir)memc_down.h;$(IntDir)memc_detect.h;$(IntDir)memc_search_first.h;$(IntDir)memc_search.h;$(IntDir)memc_midpoint.h;$(IntDir)memc_synth.h">
+    <PropertyGroup>
+      <MemcFxc>&quot;fxc.exe&quot; /nologo /T cs_5_0 /O3</MemcFxc>
+    </PropertyGroup>
+    <MakeDir Directories="$(IntDir)" />
+    <Exec Command="$(MemcFxc) /E luma /Vn memc_luma /Fh &quot;$(IntDir)memc_luma.h&quot; FrameInterpolator.hlsl" />
+    <Exec Command="$(MemcFxc) /E down /Vn memc_down /Fh &quot;$(IntDir)memc_down.h&quot; FrameInterpolator.hlsl" />
+    <Exec Command="$(MemcFxc) /E detect /Vn memc_detect /Fh &quot;$(IntDir)memc_detect.h&quot; FrameInterpolator.hlsl" />
+    <Exec Command="$(MemcFxc) /E search /D FIRST /Vn memc_search_first /Fh &quot;$(IntDir)memc_search_first.h&quot; FrameInterpolator.hlsl" />
+    <Exec Command="$(MemcFxc) /E search /Vn memc_search /Fh &quot;$(IntDir)memc_search.h&quot; FrameInterpolator.hlsl" />
+    <Exec Command="$(MemcFxc) /E midpoint /Vn memc_midpoint /Fh &quot;$(IntDir)memc_midpoint.h&quot; FrameInterpolator.hlsl" />
+    <Exec Command="$(MemcFxc) /E synth /Vn memc_synth /Fh &quot;$(IntDir)memc_synth.h&quot; FrameInterpolator.hlsl" />
   </Target>
 </Project>

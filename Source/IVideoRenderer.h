@@ -161,6 +161,7 @@ struct Settings_t {
 	bool bHdrLocalMeasurePeak;
 	int  iHdrDoviToneMappingType; // 6 = ST 2094-10, 0 = the HDR method
 	int iHdrDisplayMaxNits;
+	bool bFrameInterpolation; // registry only: FrameInterpolation
 
 	Settings_t() {
 		SetDefault();
@@ -212,6 +213,7 @@ struct Settings_t {
 			iHdrDisplayMaxNits          = 1000;
 		}
 		iHdrToggleDisplay               = HDRTD_Disabled;
+		bFrameInterpolation             = false;
 		bConvertToSdr                   = true;
 		iSdrToneMappingType             = SDRTM_Metadata;
 		iSdrPeakWindowMs                = SDR_PEAK_WINDOW_DEF;

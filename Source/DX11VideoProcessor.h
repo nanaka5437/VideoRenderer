@@ -28,6 +28,7 @@
 #include "IVideoRenderer.h"
 #include "DX11Helper.h"
 #include "CnnUpscaler.h"
+#include "FrameInterpolator.h"
 #include "D3D11VP.h"
 #include "D3DUtil/D3D11Font.h"
 #include "D3DUtil/D3D11Geometry.h"
@@ -73,6 +74,17 @@ private:
 	CCnnUpscaler m_cnn;
 	std::atomic<unsigned> m_cnnFrames{0};
 	std::atomic<int> m_cnnActive{0};
+
+	// Frame interpolation. Every source picture is shown half a frame later,
+	// the picture halfway to it from the previous one takes its original place.
+	enum InterpolationStep { INTERP_None, INTERP_Store, INTERP_Midpoint };
+	CFrameInterpolator m_interpolator;
+	bool m_bFrameInterpolation = false;
+	InterpolationStep m_interpolationStep = INTERP_None; // what Process() has to do with the converted picture
+	REFERENCE_TIME m_rtPictureCost = 0; // average time to draw and present one picture, without the wait for its turn
+	std::atomic<const wchar_t*> m_strInterpolationBypass{L"waiting"}; // nullptr if the current sample qualifies
+	std::atomic<unsigned> m_interpolatedFrames{0};
+	std::atomic<unsigned> m_interpolationSkips{0};
 	Tex2D_t m_TexResize;        // for intermediate result of two-pass resize
 	CTex2DRing m_TexsPostScale;
 	Tex2D_t m_TexDither;
@@ -352,6 +364,8 @@ public:
 
 	HRESULT ProcessSample(IMediaSample* pSample) override;
 	HRESULT CopySample(IMediaSample* pSample);
+	const wchar_t* GetInterpolationBypass(const REFERENCE_TIME rtFrameDur);
+	HRESULT RenderInterpolated(const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur);
 	// Render: 1 - render first fied or progressive frame, 2 - render second fied, 0 or other - forced repeat of render.
 	HRESULT Render(int field, const REFERENCE_TIME frameStartTime) override;
 	HRESULT FillBlack() override;

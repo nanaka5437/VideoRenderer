@@ -1,6 +1,7 @@
 # D3D11 two-way frame interpolation probe
 
-Standalone experiment, not linked into the renderer. Requires feature level 11
+memc.cpp is a standalone experiment. The renderer contains an RGB version of its
+adaptive mode, see [Renderer](#renderer). The experiment requires feature level 11
 and R8_UNORM / R8G8_UNORM typed UAV stores. Build from an x64 Visual Studio
 developer prompt in a scratch directory with the files from this folder.
 
@@ -349,3 +350,42 @@ timestamps on resident clips. Each 30-interval clip is warmed up in both
 modes and timed in both orders. gpu_ms is the median of 12 batch means.
 gpu_ratio is the median of the 12 tracked/fixed ratios, not the ratio
 of the medians. The two timing protocols are not interchangeable.
+
+## Renderer
+
+`Source/FrameInterpolator.*` is the /DADAPTIVE algorithm without any history,
+applied to the converted RGB picture before scaling and subtitles. It is off
+by default and has no dialog item yet. Set the DWORD `FrameInterpolation` to 1
+under `HKCU\Software\MPC-BE Filters\MPC Video Renderer` and reopen the player.
+
+Progressive SDR sources are doubled on D3D11 if the display refreshes at
+least twice as often. Other sources are shown as before, with the reason in
+the statistics. A midpoint needs the next source picture. Source pictures
+are therefore shown half a frame later, and audio is not delayed to match.
+Pictures after a seek or a gap and pictures shown while paused or stepping
+are source pictures. If drawing two pictures takes too long, the midpoint
+is left out. D3D11 video processor scaling, including Super Resolution,
+is not used while the setting is on, even if the source is not doubled.
+
+Build the x64 Release renderer first, it creates the memc_*.h files. Then, in
+a scratch directory with memc.exe built with /DADAPTIVE:
+
+```bat
+set REPO=C:\path\to\VideoRenderer
+set TEST=%REPO%\Tests\D3D11FrameInterpolation
+set CL=/nologo /std:c++20 /MT /EHsc /O2 /DUNICODE /D_UNICODE /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /I%REPO%\Include
+cl /DNOMINMAX /I%REPO%\_obj\Release_x64\MpcVideoRenderer %TEST%\component.cpp %REPO%\Source\DX11Helper.cpp
+python %TEST%\componentcheck.py component.exe memc.exe recording.ts 0.46
+component.exe 1920 1080 in.bgra
+cl /I%REPO%\Source %TEST%\playback.cpp
+python %TEST%\playbackcheck.py playback.exe %REPO%\_bin\Filter_x64\MpcVideoRenderer64.ax LAV-x64-folder
+```
+
+componentcheck.py compares both implementations with withheld pictures.
+Without an output file component.exe prints GPU times. playbackcheck.py
+plays through LAV Filters with a redirected registry. It reads the position
+of a moving bar from every presented back buffer and checks order, rate,
+delay, pause, seek, stepping, snapshots and overload. It needs a 60 Hz
+display and an otherwise idle computer. Use
+`../D3D11H264Reference/Playback/regression.py` to compare the output with
+the setting off against an older build.

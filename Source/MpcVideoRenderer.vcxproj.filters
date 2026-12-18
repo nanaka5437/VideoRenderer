@@ -3,10 +3,13 @@
   <ItemGroup>
     <ClCompile Include="CnnUpscaler.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="CnnUpscaler.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="FrameInterpolator.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="FrameInterpolator.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="CnnModels\weights.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="CnnModels\broadcast.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="CnnModels\adaptive.h"><Filter>Header Files</Filter></ClInclude>
     <None Include="Cnn.hlsl"><Filter>Source Files</Filter></None>
+    <None Include="FrameInterpolator.hlsl"><Filter>Source Files</Filter></None>
     <None Include="CnnCombine.hlsl"><Filter>Source Files</Filter></None>
     <Filter Include="Source Files">
       <UniqueIdentifier>{9788c006-0809-4532-aa20-b51ed992525a}</UniqueIdentifier>
