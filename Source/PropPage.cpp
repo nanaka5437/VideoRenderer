@@ -194,13 +194,15 @@ void CVRMainPPage::EnableControls()
 	}
 	else if (IsWindows10OrGreater()) {
 		const BOOL bEnable = m_SetsPP.bUseD3D11;
+		const bool cnn = bEnable && IsCnnUpscaler(m_SetsPP.iUpscaling);
+		GetDlgItem(IDC_CHECK5).EnableWindow(!cnn);
 		GetDlgItem(IDC_COMBO10).EnableWindow(bEnable);
 		GetDlgItem(IDC_STATIC5).EnableWindow(bEnable);
 		GetDlgItem(IDC_COMBO7).EnableWindow(bEnable);
 		GetDlgItem(IDC_STATIC6).EnableWindow(bEnable);
 		GetDlgItem(IDC_SLIDER1).EnableWindow(bEnable);
-		GetDlgItem(IDC_STATIC7).EnableWindow(bEnable && m_SetsPP.bVPScaling);
-		GetDlgItem(IDC_COMBO8).EnableWindow(bEnable && m_SetsPP.bVPScaling);
+		GetDlgItem(IDC_STATIC7).EnableWindow(bEnable && !cnn && m_SetsPP.bVPScaling);
+		GetDlgItem(IDC_COMBO8).EnableWindow(bEnable && !cnn && m_SetsPP.bVPScaling);
 #ifdef _WIN64
 		GetDlgItem(IDC_CHECK19).EnableWindow(bEnable && (m_SetsPP.bHdrPassthrough || m_SetsPP.bHdrLocalToneMapping) && m_SetsPP.iTexFormat != TEXFMT_8INT);
 #endif
@@ -313,6 +315,9 @@ HRESULT CVRMainPPage::OnActivate()
 	SendDlgItemMessageW(IDC_COMBO2, CB_ADDSTRING, 0, (LPARAM)L"Lanczos2");
 	SendDlgItemMessageW(IDC_COMBO2, CB_ADDSTRING, 0, (LPARAM)L"Lanczos3");
 	SendDlgItemMessageW(IDC_COMBO2, CB_ADDSTRING, 0, (LPARAM)L"Jinc2m");
+	SendDlgItemMessageW(IDC_COMBO2, CB_ADDSTRING, 0, (LPARAM)L"CNN Lite");
+	SendDlgItemMessageW(IDC_COMBO2, CB_ADDSTRING, 0, (LPARAM)L"CNN Broadcast");
+	SendDlgItemMessageW(IDC_COMBO2, CB_ADDSTRING, 0, (LPARAM)L"CNN Adaptive");
 
 	SendDlgItemMessageW(IDC_COMBO3, CB_ADDSTRING, 0, (LPARAM)L"Box");
 	SendDlgItemMessageW(IDC_COMBO3, CB_ADDSTRING, 0, (LPARAM)L"Bilinear");
@@ -385,8 +390,9 @@ HRESULT CVRMainPPage::OnActivate()
 		L"Used for YUV 4:2:0/4:2:2 input formats\n"
 		"when the DVXA2/D3D11 Video Processor is not active.");
 	AddHint(IDC_COMBO2,
-		L"Used to increase image size when the\n"
-		"DVXA2/D3D11 Video Processor is not used for resizing.");
+		L"CNN modes use D3D11 for SDR upscaling and override VP scaling.\n"
+		L"Lite: detail, Broadcast: noise reduction, Adaptive: local correction.\n"
+		L"Unsupported shader paths use Catmull-Rom.");
 	AddHint(IDC_COMBO3,
 		L"Used to reduce image size when the\n"
 		"DVXA2/D3D11 Video Processor is not used for resizing.");
@@ -576,6 +582,7 @@ INT_PTR CVRMainPPage::OnReceiveMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPAR
 				lValue = SendDlgItemMessageW(IDC_COMBO2, CB_GETCURSEL, 0, 0);
 				if (lValue != m_SetsPP.iUpscaling) {
 					m_SetsPP.iUpscaling = lValue;
+					EnableControls();
 					SetDirty();
 				}
 				return (LRESULT)1;

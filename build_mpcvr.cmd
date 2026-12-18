@@ -102,6 +102,9 @@ FOR /F "tokens=3,4 delims= " %%A IN (
 FOR /F "tokens=3,4 delims= " %%A IN (
   'FINDSTR /I /L /C:"define REV_BRANCH" "revision.h"') DO (SET "REVBRANCH=%%A")
 
+REM Keep feature branch names inside the archive filename, not the directory path.
+SET "REVBRANCH=!REVBRANCH:/=-!"
+
 IF /I "%VERRELEASE%" == "1" (
   SET "PCKG_NAME=%PROJECT%-%VERMAJOR%.%VERMINOR%.%VERBUILD%.%REVNUM%%SUFFIX%"
 ) ELSE (

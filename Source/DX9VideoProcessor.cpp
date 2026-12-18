@@ -275,7 +275,7 @@ CDX9VideoProcessor::CDX9VideoProcessor(CMpcVideoRenderer* pFilter, const Setting
 	m_bDeintDouble         = config.bDeintDouble;
 	m_bVPScaling           = config.bVPScaling;
 	m_iChromaScaling       = config.iChromaScaling;
-	m_iUpscaling           = config.iUpscaling;
+	m_iUpscaling           = IsCnnUpscaler(config.iUpscaling) ? UPSCALE_CatmullRom : config.iUpscaling;
 	m_iDownscaling         = config.iDownscaling;
 	m_bInterpolateAt50pct  = config.bInterpolateAt50pct;
 	m_bUseDither           = config.bUseDither;
@@ -2034,8 +2034,9 @@ void CDX9VideoProcessor::Configure(const Settings_t& config)
 		changeConvertShader = m_PSConvColorData.bEnable && (m_srcParams.Subsampling == 420 || m_srcParams.Subsampling == 422);
 	}
 
-	if (config.iUpscaling != m_iUpscaling) {
-		m_iUpscaling = config.iUpscaling;
+	const int upscale = IsCnnUpscaler(config.iUpscaling) ? UPSCALE_CatmullRom : config.iUpscaling;
+	if (upscale != m_iUpscaling) {
+		m_iUpscaling = upscale;
 		changeUpscalingShader = true;
 	}
 	if (config.iDownscaling != m_iDownscaling) {
