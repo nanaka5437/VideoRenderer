@@ -38,6 +38,64 @@ void down(uint3 id : SV_DispatchThreadID) {
     second[id.xy]=b.SampleLevel(linearClamp,uv,0);
 }
 
+#ifdef TEMPORAL
+// Row 0 stores the classification, rows 1..10 store recent mean luma changes.
+// A single lane updates the history once per frame pair.
+RWTexture2D<float4> historyOut : register(u4);
+Texture2D<float4> history : register(t6);
+Texture2D<float4> previous : register(t7);
+
+void classify(float change, bool cut) {
+    int count=cut ? 0 : min(10,1+(int)history[uint2(0,0)].w);
+    float peak=0;
+    float d[10];
+    [unroll] for(int i=9;i>=0;--i) {
+        float v=0;
+        if(i<count) {
+            if(i==0) v=change;
+            else v=history[uint2(0,max(0,i))].x;
+        }
+        d[i]=v;
+        historyOut[uint2(0,i+1)]=float4(v,0,0,0);
+        peak=max(peak,v);
+    }
+    // Partial motion or very low contrast may be ambiguous. Require two
+    // matching periods for telecine, never assign a rate to a static shot.
+    int mask=0;
+    float threshold=max(0.24,peak*0.14);
+    [unroll] for(int j=0;j<10;j++) if(d[j]>threshold) mask|=1<<j;
+    int rate=0, step=0;
+    if(count==10 && mask!=0) {
+        int cycle=mask&31;
+        if(mask==1023) rate=INPUT_RATE;
+        else if(mask==341 || mask==682) {
+            if(INPUT_RATE==60) rate=30;
+            else step=1;
+        }
+        else if(cycle==(mask>>5) &&
+                ((INPUT_RATE==30 && countbits(cycle)==4) ||
+                 (INPUT_RATE==60 && (cycle==5 || cycle==10 || cycle==20 || cycle==9 || cycle==18))))
+            rate=24;
+        else if(countbits(mask)<=6 && (mask&(mask>>1))==0 && countbits(mask)>=2)
+            step=1;
+    }
+    historyOut[uint2(0,0)]=float4(rate,step,(mask&1)==0,count);
+}
+
+// Advect the previous midpoint to the current block. Reject inconsistent
+// changes of direction, low confidence, repetitions and scene boundaries.
+float2 stabilize(float2 center,float2 grid,float2 v,float confidence) {
+    float4 state=history[uint2(0,0)];
+    float2 pos=center-v;
+    if(state.w<2 || state.y!=0 || state.z!=0 ||
+       any(pos<0) || any(pos>=8*grid)) return v;
+    float4 old=previous.SampleLevel(linearClamp,pos/(8*grid),0);
+    float gate=1-smoothstep(0.45,2.5,length(old.xy-v));
+    float moving=smoothstep(0.35,1.5,min(length(v),length(old.xy)));
+    return lerp(v,old.xy,0.38*gate*moving*min(confidence,old.z));
+}
+#endif
+
 // Coarse luma change detector. Hold the earlier picture across hard cuts.
 groupshared float changes[256];
 [numthreads(16,16,1)]
@@ -49,6 +107,9 @@ void detect(uint3 id:SV_DispatchThreadID,uint i:SV_GroupIndex) {
         if(i<n) changes[i]+=changes[i+n];
         GroupMemoryBarrierWithGroupSync();
     }
+#ifdef TEMPORAL
+    if(!i) classify(changes[0]*(255.0/256),changes[0]*255>36*256);
+#endif
     if(!i) yOut[uint2(0,0)]=(changes[0]*255 > 36*256) ? 1.0 : 0.0;
 }
 
@@ -170,6 +231,10 @@ void midpoint(uint3 block:SV_GroupID,uint i:SV_GroupIndex) {
 #endif
         // Lower confidence near picture boundaries.
         if(any(min(left,right)<0)||any(max(left,right)>=float2(w,h))) confidence=0;
+#ifdef TEMPORAL
+        best=stabilize(center,grid,best,confidence);
+        if(history[uint2(0,0)].z>0) confidence=0;
+#endif
         vectors[block.xy]=float4(best,confidence,length(best));
     }
 #else
@@ -214,6 +279,18 @@ void synth(uint3 id:SV_DispatchThreadID) {
 #endif
 #else
     trust*=1-0.8*smoothstep(12,45,m.z)*smoothstep(2,12,m.w);
+#endif
+#ifdef TEMPORAL
+    float4 state=history[uint2(0,0)];
+    // Keep exposure changes discrete for low-cadence animation. At
+    // telecine rates soften interpolation only in ambiguous regions.
+    if(state.y>0 && state.z==0) {
+        yOut[id.xy]=origA;
+        if(((id.x|id.y)&1)==0) uvOut[id.xy/2]=ca[id.xy/2];
+        return;
+    }
+    if(state.z>0) trust=0;
+    else if(state.x>0 && state.x<INPUT_RATE) trust*=lerp(0.25,1.0,m.z);
 #endif
     yOut[id.xy]=lerp((origA+origB)*0.5,(va+vb)*0.5,trust);
     if(((id.x|id.y)&1)==0) {

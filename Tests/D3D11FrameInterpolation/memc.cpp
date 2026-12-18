@@ -122,12 +122,14 @@ static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> ctx;
 using Shader = ComPtr<ID3D11ComputeShader>;
 using Query = ComPtr<ID3D11Query>;
+static bool temporal = false;
+static const char *inputRate = "30";
 static Shader detect, down, first, searchCS, mid, synth;
 
 Shader compile(const char *entry, bool coarse = false)
 {
     ComPtr<ID3DBlob> code, errors;
-    D3D_SHADER_MACRO defs[5]{};
+    D3D_SHADER_MACRO defs[7]{};
     int n = 0;
     if (coarse)
         defs[n++] = {"FIRST", "1"};
@@ -139,6 +141,11 @@ Shader compile(const char *entry, bool coarse = false)
 #if defined(ADAPTIVE) || defined(ADAPTIVE_STRONG)
     defs[n++] = {"ADAPTIVE", "1"};
 #endif
+    if (temporal)
+    {
+        defs[n++] = {"TEMPORAL", "1"};
+        defs[n++] = {"INPUT_RATE", inputRate};
+    }
     HRESULT hr = D3DCompileFromFile(L"memc.hlsl", defs, nullptr, entry, "cs_5_0",
                                     D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
     if (errors)
@@ -240,7 +247,15 @@ struct Interpolator
         UINT w, h;
         Tex a, b, mv;
     } levels[4];
-    Tex middle, cut;
+    Tex middle, cut, previous, history, next;
+    void reset()
+    {
+        if (!temporal)
+            return;
+        const float zeros[4]{};
+        ctx->ClearUnorderedAccessViewFloat(history.uav.Get(), zeros);
+        ctx->ClearUnorderedAccessViewFloat(previous.uav.Get(), zeros);
+    }
     Frame result;
     Interpolator(UINT w, UINT h)
     {
@@ -250,6 +265,13 @@ struct Interpolator
         result.make(w, h, true);
         cut.make(1, 1, DXGI_FORMAT_R8_UNORM);
         middle.make(divUp(w, 8), divUp(h, 8), DXGI_FORMAT_R16G16B16A16_FLOAT);
+        if (temporal)
+        {
+            previous.make(divUp(w, 8), divUp(h, 8), DXGI_FORMAT_R16G16B16A16_FLOAT);
+            history.make(1, 11, DXGI_FORMAT_R32G32B32A32_FLOAT);
+            next.make(1, 11, DXGI_FORMAT_R32G32B32A32_FLOAT);
+            reset();
+        }
         for (auto &l : levels)
         {
             l.w = w;
@@ -275,6 +297,11 @@ struct Interpolator
             auto &prev = levels[i - 1];
             dispatch(down, divUp(l.w, 16), divUp(l.h, 16), prev.a, prev.b, nullptr, &l.a, &l.b, nullptr);
         }
+        if (temporal)
+        {
+            ctx->CSSetShaderResources(6, 1, history.srv.GetAddressOf());
+            ctx->CSSetUnorderedAccessViews(4, 1, next.uav.GetAddressOf(), nullptr);
+        }
         dispatch(detect, 1, 1, levels[3].a, levels[3].b, nullptr, &cut, nullptr, nullptr);
 #ifdef USE_NVOF
         of.run(full.a, full.b, full.mv);
@@ -286,10 +313,24 @@ struct Interpolator
                      i == 3 ? nullptr : &levels[i + 1].mv, nullptr, nullptr, &l.mv);
         }
 #endif
+        if (temporal)
+        {
+            UA empty = nullptr;
+            ctx->CSSetUnorderedAccessViews(4, 1, &empty, nullptr);
+            std::swap(history, next);
+            SR views[] = {history.srv.Get(), previous.srv.Get()};
+            ctx->CSSetShaderResources(6, 2, views);
+        }
         dispatch(mid, divUp(full.w, 8), divUp(full.h, 8), full.a, full.b, &full.mv, nullptr, nullptr,
                  &middle);
         dispatch(synth, divUp(full.w, 16), divUp(full.h, 16), full.a, full.b, &middle, &result.y, nullptr,
                  nullptr, &pair, &result.uv, &cut);
+        if (temporal)
+        {
+            SR empty[2]{};
+            ctx->CSSetShaderResources(6, 2, empty);
+            std::swap(middle, previous);
+        }
     }
 };
 Query query(D3D11_QUERY kind)
@@ -425,6 +466,126 @@ void test(UINT w, UINT h, FILE *csv, bool bench)
         fflush(csv);
     }
 }
+// Consecutive, independent clips. Keep withheld pictures off the GPU.
+void sequences()
+{
+    const std::string prefix = temporal ? "temporal" : "adaptive";
+    const bool native = std::string(inputRate) == "60";
+    if (temporal && !native && std::string(inputRate) != "30")
+        throw E_INVALIDARG;
+    const bool extended = GetFileAttributesW(L"long.seq") != INVALID_FILE_ATTRIBUTES;
+    const std::string label = native ? "native" : prefix;
+    std::ofstream trace;
+    if (temporal)
+        trace.open(label + ".bin", std::ios::binary);
+    FILE *csv = fopen((label + ".csv").c_str(), "w");
+    if (!csv)
+        throw E_FAIL;
+    fprintf(
+        csv,
+        "width,height,trial,median,p95,misses,gpu3d,decode,copy,other,ofa_process,ofa_device,ofa_samples\n");
+    for (auto [w, h] : std::vector<std::pair<UINT, UINT>>{{720, 480},
+                                                          {960, 540},
+                                                          {1280, 720},
+                                                          {1440, 1080},
+                                                          {1920, 1080},
+                                                          {2560, 1440},
+                                                          {3840, 2160},
+                                                          {0, 0}})
+    {
+        const bool longer = w == 0;
+        if (longer)
+        {
+            if (!extended)
+                break;
+            w = 1440;
+            h = 1080;
+        }
+        if (native && !longer)
+            continue;
+        const std::string key = longer ? "long" : std::to_string(w);
+        const int n = longer ? 90 : 30;
+        const size_t bytes = size_t(w) * h * 3 / 2;
+        std::ifstream in(key + ".seq", std::ios::binary);
+        std::ofstream out;
+        if (!native)
+            out.open(prefix + key + ".y", std::ios::binary);
+        Interpolator engine(w, h);
+        Bytes data(bytes);
+        std::vector<Frame> inputs;
+        for (int clip = 0; clip < 6; ++clip)
+        {
+            engine.reset();
+            Pair pair;
+            for (int i = 0; i <= 2 * n; i++)
+            {
+                if (!native && (i % 2))
+                {
+                    in.seekg(bytes, std::ios::cur);
+                    continue;
+                }
+                if (!in.read((char *)data.data(), bytes))
+                    throw E_FAIL;
+                Frame frame;
+                frame.make(w, h);
+                frame.upload(data.data(), w, h);
+                if (!longer)
+                    inputs.push_back(frame);
+                pair.b = frame;
+                if (i)
+                {
+                    engine.run(pair);
+                    if (!native)
+                        engine.result.y.save(out, w, h);
+                    if (temporal)
+                        engine.history.save(trace, 16, 1);
+                }
+                pair.a = frame;
+            }
+        }
+        if (in.peek() != EOF)
+            throw E_FAIL;
+        if (longer)
+            break;
+        Query done = query(D3D11_QUERY_EVENT);
+        auto run = [&](int i) {
+            if (i % n == 0)
+                engine.reset();
+            size_t index = i + i / n;
+            Pair pair{inputs[index], inputs[index + 1]};
+            engine.run(pair);
+            ctx->End(done.Get());
+            waitFor<BOOL>(done);
+        };
+        for (int i = 0; i < 24; i++)
+            run(i);
+        for (int trial = 0; trial < 3; trial++)
+        {
+            Load load;
+            auto start = Clock::now();
+            std::vector<double> ms;
+            int misses = 0;
+            for (int j = 0; j < 60; j++)
+            {
+                auto deadline = start + std::chrono::microseconds(1001000LL * (j + 1) / 30);
+                auto before = Clock::now();
+                run(trial * 60 + j);
+                auto after = Clock::now();
+                ms.push_back(std::chrono::duration<double, std::milli>(after - before).count());
+                if (after > deadline)
+                    misses++;
+                std::this_thread::sleep_until(deadline);
+            }
+            std::sort(ms.begin(), ms.end());
+            fprintf(csv, "%u,%u,%d,%.5f,%.5f,%d,", w, h, trial + 1, (ms[29] + ms[30]) / 2, ms[56], misses);
+            load.report(csv);
+            fflush(csv);
+        }
+        printf("%s %s complete\n", prefix.c_str(), key.c_str());
+    }
+    fclose(csv);
+}
+
 // File adapter for consecutive progressive frames. No extrapolation past EOF.
 void stream(UINT w, UINT h)
 {
@@ -442,11 +603,16 @@ void stream(UINT w, UINT h)
     p.b.make(w, h);
     p.a.upload(buf.data(), w, h);
     out.write((char *)buf.data(), bytes);
+    std::ofstream trace;
+    if (temporal)
+        trace.open("cadence.bin", std::ios::binary);
     int n = 1;
     while (in.read((char *)buf.data(), bytes))
     {
         p.b.upload(buf.data(), w, h);
         engine.run(p);
+        if (temporal)
+            engine.history.save(trace, 16, 1);
         engine.result.y.save(out, w, h);
         engine.result.uv.save(out, w, h / 2);
         out.write((char *)buf.data(), bytes);
@@ -480,17 +646,41 @@ try
     ComPtr<ID3D11SamplerState> sampler;
     CHECK(device->CreateSamplerState(&sd, &sampler));
     ctx->CSSetSamplers(0, 1, sampler.GetAddressOf());
+    if (argc >= 3 && std::string(argv[1]) == "--temporal")
+    {
+#if !defined(ADAPTIVE) && !defined(ADAPTIVE_STRONG)
+        throw E_INVALIDARG;
+#endif
+        temporal = true;
+        inputRate = argv[2];
+        if (std::string(inputRate) != "24" && std::string(inputRate) != "30" &&
+            std::string(inputRate) != "60")
+            throw E_INVALIDARG;
+        argc -= 2;
+        argv += 2;
+        if (argc < 2)
+            throw E_INVALIDARG;
+    }
     detect = compile("detect");
     down = compile("down");
     first = compile("search", true);
     searchCS = compile("search");
     mid = compile("midpoint");
     synth = compile("synth");
+    if (argc == 2 && std::string(argv[1]) == "--sequence")
+    {
+        timeBeginPeriod(1);
+        sequences();
+        timeEndPeriod(1);
+        return 0;
+    }
     if (argc == 4 && std::string(argv[1]) == "--stream")
     {
         stream(atoi(argv[2]), atoi(argv[3]));
         return 0;
     }
+    if (temporal)
+        throw E_INVALIDARG;
     if (argc != 1 && (argc != 2 || std::string(argv[1]) != "--quality"))
         throw E_INVALIDARG;
     bool bench = argc < 2 || std::string(argv[1]) != "--quality";

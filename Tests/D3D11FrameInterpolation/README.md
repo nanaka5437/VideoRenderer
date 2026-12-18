@@ -168,3 +168,76 @@ The thresholds were adjusted on these recordings, including the four short
 segments. Treat the results as development measurements. New recordings
 are needed to estimate generalization. No display, decoding or audio was
 timed. No renderer settings were changed.
+
+
+## Temporal adaptive interpolation
+
+Build with /DADAPTIVE as above. The original adaptive mode remains available
+without runtime flags. For ordered input, use:
+
+```bat
+memc.exe --temporal 30 --stream 1440 1080
+python cadencecheck.py
+```
+
+Choose 24, 30 or 60 to describe the *input clock* (including 1000/1001
+variants). The raw file has no timestamps. The estimated underlying cadence
+is separate. cadence.bin contains one little-endian float4 per interval:
+estimated rate (0 if unknown), stepped flag, weak-change flag, history count.
+Only interpret weak change if count is positive. Cuts clear the count.
+Recreate or reset the interpolator for seeks or source discontinuities.
+
+The shader compares ten successive coarse luma changes against a relative
+threshold. It checks for 2:2 and 3:2 repetition, the 4-in-5 pattern at
+30 Hz, full-rate changes and sparse exposure changes. Classification is
+global, so tickers, camera motion, static pictures, noisy fields and mixed
+cadences can obscure the pattern. This is not inverse telecine. Static or
+ambiguous windows can be unknown. Even a full-rate classification does
+not establish the original production rate.
+
+The motion pass traces each block back along its displacement to sample
+the preceding stabilized field. It blends up to 38% history when vectors
+agree, using both confidences. It rejects cuts, repeated exposures, steps,
+opposing motion and invalid lookups. The synthesis pass preserves stepped
+exposures on transitions and favors averaging weak changes. Telecine-like
+windows attenuate unreliable motion compensation. The output still doubles
+the input clock. Only GPU textures carry state between pictures. Diagnostic
+readback happens outside the timed intervals.
+
+### Reproducing results/temporal
+
+Use an empty scratch directory with about 30 GB free. The input files and
+all intermediate images stay local. Use the same recording order as above.
+
+```bat
+cl /nologo /std:c++20 /MT /EHsc /O2 /W4 /D_CRT_SECURE_NO_WARNINGS /DADAPTIVE memc.cpp
+cl /nologo /std:c++20 /EHsc /O2 /W4 sequence_score.cpp
+python sequence.py news.ts music.ts animation1.ts information.ts animation2.ts racing.ts
+memc.exe --sequence
+memc.exe --temporal 30 --sequence
+memc.exe --temporal 60 --sequence
+sequence_score.exe
+python sequence_summary.py
+```
+
+The first two runs skip odd 59.94p pictures before GPU upload, with a reset
+between clips. The 60 Hz pass reports cadence on all deinterlaced pictures
+in long.seq separately. It does not supply hints to the 30 Hz comparison.
+All clips begin near byte fraction 0.46. Each resolution uses 30 consecutive
+withheld references per recording (180 total). The 1440x1080 long rows
+use 90 per recording, including the first 30. No frame selection by quality.
+
+The timing pass uses preloaded inputs, 24 warmups and three successive
+trials of two recordings each, 60 insertions per trial at 30000/1001 Hz.
+Each timing includes submission and GPU completion. Report medians of trial
+medians, P95s and process 3D utilization. Different scenes and dynamic GPU
+clocks confound small differences. Misses count 33.37 ms deadlines. The
+default benchmark is unchanged. No decode, upload, diagnostic readback,
+presentation, CNN or audio is included in the timed pass.
+
+PSNR uses pooled luma MSE. SSIM uses non-overlapping 8x8 blocks. delta_mae
+is the mean absolute change of signed luma reconstruction error between
+successive inserted pictures within a clip. It is a proxy for error stability,
+not a measurement of perceived judder. Cadence counts are estimates, with
+unknown including warmup, cuts and insufficient evidence. Repeat and cut
+are separate diagnostic flags, not additional classes.
