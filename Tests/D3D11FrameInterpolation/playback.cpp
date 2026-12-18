@@ -8,13 +8,16 @@
 //   delay=MS          extra time per Present()     upstream=MS         extra time before every sample
 //   trace=FILE        write and clear the records  page=FILE           switch on in the settings page
 //   info              statistics                   registry            check loading and saving
+//   native            first command: let LAV decode on the GPU and hand over its textures
 #define wmain play_wmain // shares the graph helpers of the CNN playback test
 #include "../D3D11H264Reference/Playback/play.cpp"
 #undef wmain
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include "resource.h"
+#include "ID3DVideoMemoryConfiguration.h"
 #include <algorithm>
+#include <memory>
 #include <mutex>
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -143,16 +146,17 @@ struct Recorder
         }
     }
 
-    void save(const std::wstring &path)
+    // start: clock time of the begin of the stream, if it is running
+    void save(const std::wstring &path, REFERENCE_TIME start)
     {
         std::lock_guard guard(lock);
         LARGE_INTEGER frequency;
         QueryPerformanceFrequency(&frequency);
         std::ofstream out(path.c_str());
         out.precision(12);
-        out << "ms,clock,id,counted,refresh,synced,center,variance\n";
+        out << "ms,clock,stream,id,counted,refresh,synced,center,variance\n";
         for (auto &s : shown)
-            out << s.qpc * 1000. / frequency.QuadPart << ',' << s.clock / 10000. << ',' << s.id << ',' << s.counted << ','
+            out << s.qpc * 1000. / frequency.QuadPart << ',' << s.clock / 10000. << ',' << (s.clock - start) / 10000. << ',' << s.id << ',' << s.counted << ','
                 << s.refresh << ',' << s.synced << ',' << s.center << ',' << s.variance << '\n';
         printf("trace %zu pictures\n", shown.size());
         shown.clear();
@@ -176,7 +180,7 @@ HRESULT STDMETHODCALLTYPE hookedPresent(IDXGISwapChain *chain, UINT interval, UI
 // A decoder that is slower than usual.
 using ReceiveFn = HRESULT(STDMETHODCALLTYPE *)(IMemInputPin *, IMediaSample *);
 ReceiveFn realReceive = nullptr;
-std::atomic<int> upstream{0};
+std::atomic<int> upstream{0}, samples{0}, textures{0};
 HRESULT STDMETHODCALLTYPE hookedReceive(IMemInputPin *pin, IMediaSample *sample)
 {
     if (int ms = upstream)
@@ -190,6 +194,9 @@ HRESULT STDMETHODCALLTYPE hookedReceive(IMemInputPin *pin, IMediaSample *sample)
             QueryPerformanceCounter(&now);
         while (now.QuadPart < end);
     }
+    samples++;
+    if (CComQIPtr<IMediaSampleD3D11>(sample))
+        textures++;
     return realReceive(pin, sample);
 }
 
@@ -376,7 +383,24 @@ try
     CHECK(graph.CoCreateInstance(CLSID_FilterGraph));
     std::wstring lav = argv[2];
     auto src = create<IBaseFilter>((lav + L"\\LAVSplitter.ax").c_str(), L"{B98D13E7-55DB-4385-A33D-09FD1BA26338}");
-    auto dec = create<IBaseFilter>((lav + L"\\LAVVideo.ax").c_str(), L"{EE30215D-164F-4A92-A4EB-9D4C13390F9F}");
+    const bool native = !wcscmp(argv[6], L"native");
+    CComPtr<IBaseFilter> dec;
+    {
+        std::unique_ptr<TestBackend> settings; // the user's settings of LAV stay untouched
+        if (native)
+        {
+            settings = std::make_unique<TestBackend>();
+            settings->select(true);
+            const DWORD d3d11 = 5, device = UINT_MAX; // a certain device would copy the pictures to the memory
+            const wchar_t *path = L"Software\\LAV\\Video\\HWAccel";
+            HKEY key = nullptr;
+            CHECK(HRESULT_FROM_WIN32(RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, nullptr, REG_OPTION_VOLATILE, KEY_SET_VALUE, nullptr, &key, nullptr)));
+            RegCloseKey(key);
+            CHECK(HRESULT_FROM_WIN32(RegSetKeyValueW(HKEY_CURRENT_USER, path, L"HWAccel", REG_DWORD, &d3d11, sizeof(d3d11))));
+            CHECK(HRESULT_FROM_WIN32(RegSetKeyValueW(HKEY_CURRENT_USER, path, L"HWAccelDeviceD3D11", REG_DWORD, &device, sizeof(device))));
+        }
+        dec = create<IBaseFilter>((lav + L"\\LAVVideo.ax").c_str(), L"{EE30215D-164F-4A92-A4EB-9D4C13390F9F}");
+    }
     CComPtr<IBaseFilter> ren;
     Settings_t cfg;
     {
@@ -445,7 +469,7 @@ try
             command.resize(p);
         }
         const int number = _wtoi(text.c_str());
-        if (command == L"registry")
+        if (command == L"registry" || command == L"native")
             continue;
         else if (command == L"on" || command == L"off")
         {
@@ -546,7 +570,10 @@ try
             OAFilterState state;
             if (ctl->GetState(0, &state) == S_OK && state == State_Paused)
                 recorder.finish();
-            recorder.save(text);
+            REFERENCE_TIME position = 0, now = 0;
+            CHECK(seek->GetCurrentPosition(&position));
+            CHECK(recorder.clock->GetTime(&now));
+            recorder.save(text, now - position);
         }
         else if (command == L"info")
         {
@@ -555,7 +582,7 @@ try
             CHECK(vr->GetVideoProcessorInfo(s));
             CHECK(qp->get_FramesDrawn(&drawn));
             CHECK(qp->get_FramesDroppedInRenderer(&dropped));
-            printf("%ls\ndrawn %d dropped %d\n", s.c_str(), drawn, dropped);
+            printf("%ls\ndrawn %d dropped %d\ndecoder textures %d of %d\n", s.c_str(), drawn, dropped, textures.load(), samples.load());
         }
         else
         {

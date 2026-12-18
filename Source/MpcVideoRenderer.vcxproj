@@ -67,6 +67,7 @@
     <ClInclude Include="CnnModels\adaptive.h" />
     <None Include="Cnn.hlsl" />
     <None Include="FrameInterpolator.hlsl" />
+    <None Include="FieldMatcher.hlsl" />
     <None Include="CnnCombine.hlsl" />
     <ClCompile Include="..\external\darkmodelib\src\Darkmodelib.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -118,6 +119,8 @@
     <ClInclude Include="CnnUpscaler.h" />
     <ClCompile Include="FrameInterpolator.cpp" />
     <ClInclude Include="FrameInterpolator.h" />
+    <ClCompile Include="FieldMatcher.cpp" />
+    <ClInclude Include="FieldMatcher.h" />
     <ClCompile Include="stdafx.cpp">
       <PrecompiledHeader>Create</PrecompiledHeader>
     </ClCompile>
@@ -223,5 +226,15 @@
     <Exec Command="$(MemcFxc) /E compare /Vn memc_compare /Fh &quot;$(IntDir)memc_compare.h&quot; FrameInterpolator.hlsl" />
     <Exec Command="$(MemcFxc) /E doubt /Vn memc_doubt /Fh &quot;$(IntDir)memc_doubt.h&quot; FrameInterpolator.hlsl" />
     <Exec Command="$(MemcFxc) /E synth /Vn memc_synth /Fh &quot;$(IntDir)memc_synth.h&quot; FrameInterpolator.hlsl" />
+  </Target>
+  <Target Name="CompileFieldMatcherShaders" BeforeTargets="ClCompile"
+          Inputs="$(ProjectDir)FieldMatcher.hlsl;$(MSBuildProjectFullPath)"
+          Outputs="$(IntDir)film_comb.h;$(IntDir)film_weave.h">
+    <PropertyGroup>
+      <FilmFxc>&quot;fxc.exe&quot; /nologo /T cs_5_0 /O3</FilmFxc>
+    </PropertyGroup>
+    <MakeDir Directories="$(IntDir)" />
+    <Exec Command="$(FilmFxc) /E comb /Vn film_comb /Fh &quot;$(IntDir)film_comb.h&quot; FieldMatcher.hlsl" />
+    <Exec Command="$(FilmFxc) /E weave /Vn film_weave /Fh &quot;$(IntDir)film_weave.h&quot; FieldMatcher.hlsl" />
   </Target>
 </Project>

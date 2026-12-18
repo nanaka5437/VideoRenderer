@@ -29,6 +29,7 @@
 #include "DX11Helper.h"
 #include "CnnUpscaler.h"
 #include "FrameInterpolator.h"
+#include "FieldMatcher.h"
 #include "D3D11VP.h"
 #include "D3DUtil/D3D11Font.h"
 #include "D3DUtil/D3D11Geometry.h"
@@ -91,6 +92,12 @@ private:
 	int m_iVPScalingDelay = 0;        // number of samples until it changes
 	std::atomic<unsigned> m_interpolatedFrames{0};
 	std::atomic<unsigned> m_interpolationSkips{0};
+
+	// Film in interlaced video is interpolated from its own pictures. Other interlaced video is not interpolated.
+	CFieldMatcher m_fieldMatcher;
+	bool m_bFilmPicture = false;           // the current picture is m_fieldMatcher.Picture() instead of the last sample
+	std::atomic<float> m_filmRate{0};      // pictures per second, 0 if the current sample is not film
+
 	Tex2D_t m_TexResize;        // for intermediate result of two-pass resize
 	CTex2DRing m_TexsPostScale;
 	Tex2D_t m_TexDither;
@@ -372,7 +379,9 @@ public:
 	REFERENCE_TIME GetSampleLead() override { return m_rtSampleLead; }
 	bool IsGeneratedPictureShown() override { return m_bGeneratedPictureShown; }
 	HRESULT CopySample(IMediaSample* pSample);
-	const wchar_t* GetInterpolationBypass(const REFERENCE_TIME rtFrameDur);
+	const wchar_t* GetInterpolationBypass(const REFERENCE_TIME rtPictureDur, const bool bFilm);
+	bool DetectFilm(IMediaSample* pSample, const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur);
+	HRESULT RenderFilm(const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur, const REFERENCE_TIME rtPictureDur);
 	bool IsConvertOutputPQ();
 	void UpdateSuperRes(const int cdepth);
 	HRESULT RenderInterpolated(const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur);

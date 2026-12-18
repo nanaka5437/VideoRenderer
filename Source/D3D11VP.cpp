@@ -911,7 +911,7 @@ HRESULT CD3D11VP::SetRTXVideoHDR(bool enable)
 	return E_NOT_SET;
 }
 
-HRESULT CD3D11VP::Process(ID3D11Texture2D* pRenderTarget, const D3D11_VIDEO_FRAME_FORMAT sampleFormat, const bool second)
+HRESULT CD3D11VP::Process(ID3D11Texture2D* pRenderTarget, const D3D11_VIDEO_FRAME_FORMAT sampleFormat, const bool second, ID3D11Texture2D* pPicture)
 {
 	ASSERT(m_pVideoDevice);
 	ASSERT(m_pVideoContext);
@@ -940,6 +940,17 @@ HRESULT CD3D11VP::Process(ID3D11Texture2D* pRenderTarget, const D3D11_VIDEO_FRAM
 		return hr;
 	}
 
+	CComPtr<ID3D11VideoProcessorInputView> pPictureView;
+	if (pPicture) {
+		D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inputViewDesc = {};
+		inputViewDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+		hr = m_pVideoDevice->CreateVideoProcessorInputView(pPicture, m_pVideoProcessorEnum, &inputViewDesc, &pPictureView);
+		if (FAILED(hr)) {
+			DLog(L"CD3D11VP::Process() : CreateVideoProcessorInputView() failed with error {}", HR2Str(hr));
+			return hr;
+		}
+	}
+
 	D3D11_VIDEO_PROCESSOR_STREAM StreamData = {};
 	StreamData.Enable = TRUE;
 	StreamData.InputFrameOrField = m_nInputFrameOrField;
@@ -965,7 +976,10 @@ HRESULT CD3D11VP::Process(ID3D11Texture2D* pRenderTarget, const D3D11_VIDEO_FRAM
 		}
 	};
 
-	if (m_VideoTextures.Size()) {
+	if (pPictureView) {
+		StreamData.pInputSurface = pPictureView;
+	}
+	else if (m_VideoTextures.Size()) {
 		FillStreamData(m_VideoTextures);
 	}
 	else if (m_VideoInputData.Size()) {

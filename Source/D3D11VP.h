@@ -280,5 +280,6 @@ public:
 
 	HRESULT SetRTXVideoHDR(bool enable);
 
-	HRESULT Process(ID3D11Texture2D* pRenderTarget, const D3D11_VIDEO_FRAME_FORMAT sampleFormat, const bool second);
+	// A progressive picture in the source format can be processed instead of the last input.
+	HRESULT Process(ID3D11Texture2D* pRenderTarget, const D3D11_VIDEO_FRAME_FORMAT sampleFormat, const bool second, ID3D11Texture2D* pPicture = nullptr);
 };

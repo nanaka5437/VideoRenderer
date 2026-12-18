@@ -360,8 +360,9 @@ by default. Switch on "Frame interpolation" in the settings, stored
 as the DWORD `FrameInterpolation` under
 `HKCU\Software\MPC-BE Filters\MPC Video Renderer`.
 
-Progressive sources are shown on D3D11 with one picture per refresh if
-the display refreshes at least 1.1 times as often. The rate is a simple
+Progressive sources, and film in interlaced video as described below, are shown
+on D3D11 with one picture per refresh if the display refreshes at least 1.1
+times as often. The rate is a simple
 fraction of the source rate, chosen by CInterpolationSchedule:
 
 | Source | Display | Pictures per source picture | Positions between two source pictures |
@@ -386,7 +387,7 @@ it.
 
 Interpolation needs the picture in its original size, so shaders do the scaling
 then. D3D11 video processor scaling, including Super Resolution, is used while
-nothing can be interpolated, e.g. with interlaced sources. The renderer switches
+nothing can be interpolated, e.g. with 60 different fields per second. The renderer switches
 after 3 samples at the start and after 48 samples in a row later, so that a
 short change does not switch the scaling back and forth.
 
@@ -410,6 +411,8 @@ set CL=/nologo /std:c++20 /MT /EHsc /O2 /DUNICODE /D_UNICODE /DNDEBUG /D_CRT_SEC
 cl /DNOMINMAX /I%REPO%\_obj\Release_x64\MpcVideoRenderer %TEST%\component.cpp %REPO%\Source\DX11Helper.cpp
 python %TEST%\componentcheck.py component.exe memc.exe recording.ts 0.46
 component.exe 1920 1080 in.bgra
+cl /DNOMINMAX /I%REPO%\_obj\Release_x64\MpcVideoRenderer %TEST%\matcher.cpp %REPO%\Source\DX11Helper.cpp
+python %TEST%\matchercheck.py matcher.exe
 cl /I%REPO%\Source %TEST%\playback.cpp /link /MANIFEST:EMBED /MANIFESTINPUT:%TEST%\playback.manifest
 python %TEST%\playbackcheck.py playback.exe %REPO%\_bin\Filter_x64\MpcVideoRenderer64.ax LAV-x64-folder
 python %TEST%\modes.py memc.exe recording.ts 0.46 name
@@ -419,11 +422,14 @@ python %TEST%\artifacts.py old-component.exe component.exe sheet.png movie.mp4 r
 componentcheck.py compares both implementations with withheld pictures and
 checks the positions 1/3 and 2/3 of the component. component.exe also tests
 the schedule. Without an output file it prints GPU times, and after `pq` it reads
-R10G10B10A2 pictures with PQ transfer function. playbackcheck.py
+R10G10B10A2 pictures with PQ transfer function. matchercheck.py checks which
+fields are put together, the time of each picture, and the combing numbers
+against a NumPy version, for all positions of the patterns, video with 60
+fields, and edits. playbackcheck.py
 plays through LAV Filters with a redirected registry. It reads the position
 of a moving bar from every presented back buffer and checks order, rate,
-delay, pause, seek, stepping, snapshots, overload, slow decoding and the
-settings page. It needs a 60 Hz display, HDR switched on in Windows, an adapter
+delay, pause, seek, stepping, snapshots, overload, slow decoding, film in
+interlaced video and the settings page. It needs a 60 Hz display, HDR switched on in Windows, an adapter
 with RTX Video HDR and Super Resolution, and an otherwise idle computer. Use
 `../D3D11H264Reference/Playback/regression.py` to compare the output with
 the setting off against an older build.
@@ -573,5 +579,65 @@ with passthrough and converted to SDR, at the rate of the display without drops.
 No real HDR10 master was available for this, and HLG and Dolby Vision were not
 played. PQ adds about 0.04 ms to the 0.59 ms for the first position at
 1920x1080 on an RTX A4000.
+
+### Film in interlaced video
+
+Most drama, film and animation in 1080i broadcasts has fewer pictures than the
+60 fields per second: 24 pictures that take 3 and 2 fields in turn, or 30 that
+take 2 each. `Source/FieldMatcher.*` finds them, puts the two fields of a
+picture together again, and hands these pictures to the interpolation instead
+of deinterlaced fields. The statistics show "film 24p" or "film 30p".
+Video with 60 different fields is deinterlaced to one picture per field as
+before. That is already the rate of a 60 Hz display.
+
+Fields of different pictures show combing where something moves. The "comb"
+shader measures how far each pixel of the later field lies outside of the range
+of its neighbors above and below in the earlier one, at most by as much as it
+has changed since the same line was shown last time. So still captions and fine
+detail do not count. A block of 16x16 pixels is combed if the mean exceeds 2
+code values and half of what the three field pairs before had there, and
+strongly combed above 6.
+
+CFilmCadence follows all seven patterns at once, five positions of 3 + 2 fields
+and two of 2 fields. A pair that has to match contradicts a pattern if 8 blocks
+and 10 % of the last picture changes are combed, or 4 strongly. A pattern is
+used after 4 new pictures at the right places, without a contradiction in the
+last 10 pairs. That takes at least 5 frames. A single contradiction is
+tolerated, its picture is deinterlaced instead. The second one within 10 pairs
+ends the pattern before its picture is shown, so combed pictures are not
+visible. A scene without motion keeps the pattern.
+
+The pictures are evenly spaced, 2.5 or 2 fields apart. Film with 3 + 2 fields is
+shown 1 field after the beginning of the longer pictures, and half a field after that of the
+others. Two of the five positions have to wait for the next frame, so
+samples are requested up to 2.5 fields earlier than without interpolation.
+
+It needs the D3D11 video processor and NV12, P010 or P016.
+Single steps show deinterlaced fields as without interpolation.
+
+The renderer does not know what comes next, so the fit was compared with one over
+whole excerpts, from 286 places in recordings of 1080i broadcasts. The thresholds were
+chosen with the first half:
+
+| Places | Film found | After the first second | Film with another pattern | Pictures refused |
+|---|---|---|---|---|
+| 143 used for the choice | 84.9 % | 91.0 % | 6.9 % | 1.3 % |
+| 143 others | 83.2 % | 90.5 % | 8.6 % | 1.5 % |
+
+26 % and 30 % of the fields that the whole excerpts did not assign to a pattern were
+used as film too. The places looked at were almost still, or had 30 pictures.
+
+The component itself was run on 71 places in 24 recordings, 7045 frames. 53 % of
+them were used as film, and up to several hundred of the 6000 to 8000 blocks of a frame
+were combed on average before. The restored pictures had none in most places, and at most 15.
+
+playbackcheck.py shows film with both patterns at the rate of the display, with
+steps of the same length, without drops and without going back, from memory and
+from D3D11 textures of the decoder. Where film and video follow each other, about
+5 frames are shown as deinterlaced fields until the film is found. That also happens
+after a lost sample.
+
+The comparison takes 0.33 ms for each frame of 1920x1080 on an RTX A4000,
+including the wait for the result. Live television was not tested.
 
 The next step is regional or tracked history, the gain over adaptive is small.

@@ -391,6 +391,9 @@ static bool AllowVPScaling(const Settings_t& config)
 static constexpr int VPSCALING_START_DELAY = 3;
 static constexpr int VPSCALING_DELAY = 48;
 
+// Samples of film are requested this much earlier than the first picture is drawn, for the detection.
+static constexpr REFERENCE_TIME FILM_MARGIN = 3 * UNITS / 1000;
+
 // CDX11VideoProcessor
 
 CDX11VideoProcessor::CDX11VideoProcessor(CMpcVideoRenderer* pFilter, const Settings_t& config, HRESULT& hr)
@@ -701,6 +704,8 @@ void CDX11VideoProcessor::ReleaseVP()
 	m_cnn.Reset();
 	m_cnnActive = 0;
 	m_interpolator.Reset();
+	m_fieldMatcher.Reset();
+	m_bFilmPicture = false;
 	m_rtPictureCost = 0;
 	m_TexResize.Release();
 	m_TexsPostScale.Release();
@@ -2515,7 +2520,7 @@ HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 	const REFERENCE_TIME rtFrameDur = m_pFilter->m_FrameStats.GetAverageFrameDuration();
 	rtEnd = rtStart + rtFrameDur;
 
-	m_rtStart = rtStart;
+	const REFERENCE_TIME rtPrevious = std::exchange(m_rtStart, rtStart);
 	CRefTime rtClock(rtStart);
 
 	HRESULT hr = CopySample(pSample);
@@ -2524,7 +2529,10 @@ HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 		return hr;
 	}
 
-	const wchar_t* interpolationBypass = GetInterpolationBypass(rtFrameDur);
+	const bool bFilm = DetectFilm(pSample, rtStart, rtFrameDur);
+	const REFERENCE_TIME rtPictureDur = bFilm ? std::llround(rtFrameDur * m_fieldMatcher.Cadence().Fields() / 2) : rtFrameDur;
+	m_filmRate = bFilm && rtPictureDur > 0 ? (float)UNITS / rtPictureDur : 0.0f;
+	const wchar_t* interpolationBypass = GetInterpolationBypass(rtPictureDur, bFilm);
 	if (m_bFrameInterpolation && m_bVPScalingAllowed) {
 		const bool bVPScaling = interpolationBypass != nullptr;
 		if (bVPScaling == m_bVPScaling) {
@@ -2541,6 +2549,11 @@ HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 		}
 	}
 	m_strInterpolationBypass = interpolationBypass;
+	if (!interpolationBypass && bFilm) {
+		m_rtStart = rtPrevious; // this sample may complete no picture
+		return RenderFilm(rtStart, rtFrameDur, rtPictureDur);
+	}
+	m_bFilmPicture = false;
 	if (!interpolationBypass) {
 		hr = RenderInterpolated(rtStart, rtFrameDur);
 		const auto& schedule = m_interpolationSchedule;
@@ -2592,7 +2605,7 @@ HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 }
 
 // Returns nullptr if the current sample can be interpolated, otherwise the reason for the statistics.
-const wchar_t* CDX11VideoProcessor::GetInterpolationBypass(const REFERENCE_TIME rtFrameDur)
+const wchar_t* CDX11VideoProcessor::GetInterpolationBypass(const REFERENCE_TIME rtPictureDur, const bool bFilm)
 {
 	if (!m_bFrameInterpolation) {
 		return L"disabled";
@@ -2606,15 +2619,15 @@ const wchar_t* CDX11VideoProcessor::GetInterpolationBypass(const REFERENCE_TIME 
 	if (m_pPSHDR10ToneMapping && m_DoviExtensionMetadata.L1.present) {
 		return L"Dolby Vision tone mapping"; // each picture would need its own metadata
 	}
-	if (m_SampleFormat != D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE) {
+	if (m_SampleFormat != D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE && !bFilm) {
 		return L"interlaced";
 	}
-	if (rtFrameDur <= 0 || rtFrameDur > UNITS / 20) { // SyncFrameToStreamTime() does not wait longer than 41 ms
+	if (rtPictureDur <= 0 || rtPictureDur > UNITS / 20) { // SyncFrameToStreamTime() does not wait longer than 41 ms
 		return L"frame rate";
 	}
 	const auto& refreshRate = m_pFilter->m_DisplayConfig.refreshRate;
 	if (!refreshRate.Denominator
-			|| !m_interpolationSchedule.SetRates((double)refreshRate.Numerator / refreshRate.Denominator, (double)UNITS / rtFrameDur)) {
+			|| !m_interpolationSchedule.SetRates((double)refreshRate.Numerator / refreshRate.Denominator, (double)UNITS / rtPictureDur)) {
 		return L"refresh rate";
 	}
 	m_interpolationRatio = (float)m_interpolationSchedule.Num() / m_interpolationSchedule.Den();
@@ -2622,6 +2635,56 @@ const wchar_t* CDX11VideoProcessor::GetInterpolationBypass(const REFERENCE_TIME 
 		return L"error";
 	}
 	return nullptr;
+}
+
+// Looks for film in interlaced video. Returns true if this sample belongs to one.
+bool CDX11VideoProcessor::DetectFilm(IMediaSample* pSample, const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur)
+{
+	if (!m_bFrameInterpolation || !m_bInterlaced || !m_D3D11VP.IsReady() || rtFrameDur <= 0) {
+		m_bFilmPicture = false;
+		m_fieldMatcher.Reset();
+		return false;
+	}
+
+	CComPtr<ID3D11Texture2D> pTexture = m_TexSrcVideo.pTexture;
+	UINT ArraySlice = 0;
+	if (CComQIPtr<IMediaSampleD3D11> pMSD3D11 = pSample) {
+		pTexture.Release();
+		if (FAILED(pMSD3D11->GetD3D11Texture(0, &pTexture, &ArraySlice))) {
+			return false;
+		}
+	}
+	const HRESULT hr = m_fieldMatcher.Add(m_pDevice, m_pDeviceContext, pTexture, ArraySlice, m_srcWidth, m_srcHeight, m_SampleFormat, rtStart, rtFrameDur);
+
+	// each step has to show something new, but not every sample completes a picture
+	return SUCCEEDED(hr) && m_fieldMatcher.Cadence().Locked() && !m_pFilter->m_Stepping;
+}
+
+// Shows the film picture that this sample completes, if any, and the interpolated ones before it.
+HRESULT CDX11VideoProcessor::RenderFilm(const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur, const REFERENCE_TIME rtPictureDur)
+{
+	const auto& cadence = m_fieldMatcher.Cadence();
+	auto FieldTime = [&](const float field) {
+		return rtStart + std::llround(rtFrameDur * field / 2);
+	};
+
+	HRESULT hr = S_OK;
+	if (cadence.Picture()) {
+		// Fields that do not match are not woven, the first one is deinterlaced as usual.
+		m_bFilmPicture = cadence.IsClean() && SUCCEEDED(m_fieldMatcher.Weave(m_pDeviceContext));
+		m_rtStart = FieldTime(cadence.Start());
+		hr = RenderInterpolated(m_rtStart, rtPictureDur);
+	}
+
+	// The sample that completes the next picture is needed before the first interpolated one. If it is not the next
+	// sample, the next one is needed even earlier.
+	const auto next = cadence.Next();
+	const auto& schedule = m_interpolationSchedule;
+	const REFERENCE_TIME rtNeeded = FieldTime(next.start) - rtPictureDur * (schedule.Num() - schedule.Next()) / schedule.Num()
+		- FILM_MARGIN * next.frames;
+	m_rtSampleLead = std::max(0LL, rtStart + rtFrameDur - rtNeeded);
+
+	return hr;
 }
 
 // Returns whether m_TexConvertOutput has PQ transfer function. Otherwise it has a gamma curve or HLG, which is similar to one.
@@ -3608,7 +3671,11 @@ HRESULT CDX11VideoProcessor::D3D11VPPass(ID3D11Texture2D* pRenderTarget, const C
 {
 	HRESULT hr = m_D3D11VP.SetRectangles(srcRect, dstRect);
 
-	hr = m_D3D11VP.Process(pRenderTarget, m_SampleFormat, second);
+	if (m_bFilmPicture) {
+		hr = m_D3D11VP.Process(pRenderTarget, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, false, m_fieldMatcher.Picture());
+	} else {
+		hr = m_D3D11VP.Process(pRenderTarget, m_SampleFormat, second);
+	}
 	if (FAILED(hr)) {
 		DLog(L"CDX11VideoProcessor::ProcessD3D11() : m_D3D11VP.Process() failed with error {}", HR2Str(hr));
 	}
@@ -4323,6 +4390,9 @@ HRESULT CDX11VideoProcessor::GetVPInfo(std::wstring& str)
 		const wchar_t* bypass = m_strInterpolationBypass.load();
 		str += std::format(L"\nFrame interpolation: {}, frames: {}, skipped: {}",
 			bypass ? std::format(L"off ({})", bypass) : std::format(L"on ({:.4g}x)", m_interpolationRatio.load()), m_interpolatedFrames.load(), m_interpolationSkips.load());
+		if (const float filmRate = m_filmRate) {
+			str += std::format(L", film: {:.0f}p", filmRate);
+		}
 	}
 	str += std::format(L"\nGraphics adapter: {}", m_strAdapterDescription);
 	str.append(L"\nVideoProcessor  : ");
@@ -4751,6 +4821,7 @@ void CDX11VideoProcessor::Flush()
 
 	m_rtStart = 0;
 	m_interpolator.Forget();
+	m_fieldMatcher.Forget();
 	m_bGeneratedPictureShown = false;
 
 	m_DoviExtensionMetadata = {};
@@ -5070,6 +5141,9 @@ HRESULT CDX11VideoProcessor::DrawStats(ID3D11Texture2D* pRenderTarget)
 	if (m_bFrameInterpolation) {
 		const wchar_t* bypass = m_strInterpolationBypass.load();
 		str += bypass ? std::format(L", MEMC off ({})", bypass) : std::format(L", MEMC {:.4g}x, skipped: {}", m_interpolationRatio.load(), m_interpolationSkips.load());
+		if (const float filmRate = m_filmRate) {
+			str += std::format(L", film {:.0f}p", filmRate);
+		}
 	}
 
 	str.append(m_strStatsInputFmt);
