@@ -241,3 +241,54 @@ successive inserted pictures within a clip. It is a proxy for error stability,
 not a measurement of perceived judder. Cadence counts are estimates, with
 unknown including warmup, cuts and insufficient evidence. Repeat and cut
 are separate diagnostic flags, not additional classes.
+
+
+## Regional cadence and interpolation
+
+Build with /DADAPTIVE as for the temporal test. Select --regional in place
+of --temporal, for example memc.exe --regional 30 --stream 1440 1080.
+Run python regioncheck.py for simultaneous 60/30/24/12 Hz and static
+content at 60 Hz, and 30/24/10 Hz and static content at 30 Hz. These are
+controlled tests of cadence and synthesis, including a partial tile row.
+
+A compute group averages absolute luma change over a 16x16 area of the
+quarter-size pyramid. Each 64x64 region has ten intervals of history and
+an independent cadence decision. Cuts reset the entire grid. A periodic
+isolated update every two to five intervals can trigger exposure hold.
+A quiet window takes precedence. Repeated or nearly static tiles favor
+averaging, stepped transitions favor the first picture and lower detected
+rates temper motion compensation. Other moving or unclassified regions
+use adaptive motion compensation. Vector history uses the local decision.
+The synthesis pass bilinearly samples continuous policy weights around
+region centers, never interpolating class IDs. Tiles are screen-fixed,
+so multiple layers within one tile or crossing its edge remain ambiguous.
+No inverse telecine or change to presentation times is performed.
+
+The stream trace regions.bin stores one float4 grid per input interval,
+row-major, height ceil(H/64), width 1+ceil(W/64). Column zero contains the
+global history (only the first row is meaningful for classification).
+Columns 1 onward store local rate (-1 quiet, 0 unknown or stepped),
+stepped, weak change and history length. Regional sequence traces concatenate
+grids for the seven sizes and long clip, or just the long clip at 60 Hz.
+
+### results/regional
+
+Use the temporal preparation and build commands, then run in order:
+
+```bat
+memc.exe --temporal 30 --sequence
+memc.exe --regional 30 --sequence
+memc.exe --regional 60 --sequence
+sequence_score.exe --regional
+python region_summary.py
+```
+
+Timing and image metrics follow the temporal protocol above. The baseline
+was remeasured on the same six inputs. The long-clip assessment overlaps
+the short clips. psnr_without_rally recomputes pooled PSNR without the
+sixth recording as a sensitivity check. Both sets are development data.
+The 60 Hz pass is diagnostic only. regional-cadence.csv gives grid-time
+fractions for 1440x1080 including warmup and partial edge tiles. Mixed
+counts intervals with at least two motion classes (24, 30, 60, stepped)
+each covering at least 5% of tiles. Neither class shares nor mixed counts
+measure accuracy against a production frame-rate label.

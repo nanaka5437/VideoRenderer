@@ -45,18 +45,20 @@ RWTexture2D<float4> historyOut : register(u4);
 Texture2D<float4> history : register(t6);
 Texture2D<float4> previous : register(t7);
 
-void classify(float change, bool cut) {
-    int count=cut ? 0 : min(10,1+(int)history[uint2(0,0)].w);
+// Column zero is the global history. Regional histories are stacked
+// vertically in 11 planes, one texel per 64x64 luma region per plane.
+void classify(float change, bool cut, uint2 base, uint stride) {
+    int count=cut ? 0 : min(10,1+(int)history[base].w);
     float peak=0;
     float d[10];
     [unroll] for(int i=9;i>=0;--i) {
         float v=0;
         if(i<count) {
             if(i==0) v=change;
-            else v=history[uint2(0,max(0,i))].x;
+            else v=history[base+uint2(0,stride*i)].x;
         }
         d[i]=v;
-        historyOut[uint2(0,i+1)]=float4(v,0,0,0);
+        historyOut[base+uint2(0,stride*(i+1))]=float4(v,0,0,0);
         peak=max(peak,v);
     }
     // Partial motion or very low contrast may be ambiguous. Require two
@@ -79,13 +81,65 @@ void classify(float change, bool cut) {
         else if(countbits(mask)<=6 && (mask&(mask>>1))==0 && countbits(mask)>=2)
             step=1;
     }
-    historyOut[uint2(0,0)]=float4(rate,step,(mask&1)==0,count);
+    #ifdef REGIONAL
+    if(base.x>0) {
+        // An isolated change need not be animation. Require repeated
+        // exposures at a regular interval before holding the earlier image.
+        if(step!=0) {
+            step=0;
+            [unroll] for(int k=2;k<=5;k++) {
+                int valid=(1<<(10-k))-1;
+                if((mask&valid)==((mask>>k)&valid) && countbits(mask&((1<<k)-1))==1)
+                    step=1;
+            }
+        }
+        bool quiet=count==10 && peak<0.35;
+        if(quiet) { rate=-1; step=0; }
+        bool weak=(mask&1)==0 && change<1.5;
+        float hold=step && !weak ? 1.0 : 0.0;
+        float blend=quiet || weak ? 1.0 : 0.0;
+        float film=rate>0 && rate<INPUT_RATE ? 1.0 : 0.0;
+        // Store continuous weights separately from the discrete labels.
+        historyOut[base+uint2(0,stride)]=float4(d[0],blend,hold,film);
+        historyOut[base]=float4(rate,step,weak,count);
+        return;
+    }
+#endif
+    historyOut[base]=float4(rate,step,(mask&1)==0,count);
+}
+
+#ifdef REGIONAL
+groupshared float regionDiff[256];
+[numthreads(16,16,1)]
+void classifyRegion(uint3 group:SV_GroupID,uint3 id:SV_DispatchThreadID,uint i:SV_GroupIndex) {
+    // The input is the quarter-resolution pyramid. Do not count padding
+    // in partial blocks at the right and bottom edges.
+    uint w,h;
+    a.GetDimensions(w,h);
+    uint2 extent=min(uint2(16,16),uint2(w,h)-group.xy*16);
+    regionDiff[i]=all(id.xy<uint2(w,h)) ? abs(a[id.xy]-b[id.xy]) : 0;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint n=128;n>0;n/=2) {
+        if(i<n) regionDiff[i]+=regionDiff[i+n];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if(i==0) classify(regionDiff[0]*255/(extent.x*extent.y),
+        sceneCut[uint2(0,0)]>0.5,group.xy+uint2(1,0),(h+15)/16);
+}
+#endif
+
+float4 cadenceAt(float2 center) {
+#ifdef REGIONAL
+    return history[uint2(center/64)+uint2(1,0)];
+#else
+    return history[uint2(0,0)];
+#endif
 }
 
 // Advect the previous midpoint to the current block. Reject inconsistent
 // changes of direction, low confidence, repetitions and scene boundaries.
 float2 stabilize(float2 center,float2 grid,float2 v,float confidence) {
-    float4 state=history[uint2(0,0)];
+    float4 state=cadenceAt(center);
     float2 pos=center-v;
     if(state.w<2 || state.y!=0 || state.z!=0 ||
        any(pos<0) || any(pos>=8*grid)) return v;
@@ -108,7 +162,7 @@ void detect(uint3 id:SV_DispatchThreadID,uint i:SV_GroupIndex) {
         GroupMemoryBarrierWithGroupSync();
     }
 #ifdef TEMPORAL
-    if(!i) classify(changes[0]*(255.0/256),changes[0]*255>36*256);
+    if(!i) classify(changes[0]*(255.0/256),changes[0]*255>36*256,uint2(0,0),1);
 #endif
     if(!i) yOut[uint2(0,0)]=(changes[0]*255 > 36*256) ? 1.0 : 0.0;
 }
@@ -233,7 +287,7 @@ void midpoint(uint3 block:SV_GroupID,uint i:SV_GroupIndex) {
         if(any(min(left,right)<0)||any(max(left,right)>=float2(w,h))) confidence=0;
 #ifdef TEMPORAL
         best=stabilize(center,grid,best,confidence);
-        if(history[uint2(0,0)].z>0) confidence=0;
+        if(cadenceAt(center).z>0) confidence=0;
 #endif
         vectors[block.xy]=float4(best,confidence,length(best));
     }
@@ -281,6 +335,17 @@ void synth(uint3 id:SV_DispatchThreadID) {
     trust*=1-0.8*smoothstep(12,45,m.z)*smoothstep(2,12,m.w);
 #endif
 #ifdef TEMPORAL
+
+#ifdef REGIONAL
+    // Sample the policy around region centers. Clamp to the second plane
+    // so bilinear filtering cannot pick up global or older history.
+    float2 tiles=(uint2(w,h)+63)/64;
+    float2 q=clamp(p/64,0.5,tiles-0.5);
+    float3 policy=history.SampleLevel(linearClamp,
+        (q+float2(1,tiles.y))/float2(tiles.x+1,11*tiles.y),0).yzw;
+    float hold=policy.y;
+    trust*=(1-policy.x)*lerp(1,lerp(0.18,0.85,m.z),policy.z);
+#else
     float4 state=history[uint2(0,0)];
     // Keep exposure changes discrete for low-cadence animation. At
     // telecine rates soften interpolation only in ambiguous regions.
@@ -292,11 +357,20 @@ void synth(uint3 id:SV_DispatchThreadID) {
     if(state.z>0) trust=0;
     else if(state.x>0 && state.x<INPUT_RATE) trust*=lerp(0.25,1.0,m.z);
 #endif
-    yOut[id.xy]=lerp((origA+origB)*0.5,(va+vb)*0.5,trust);
+#endif
+    float y=lerp((origA+origB)*0.5,(va+vb)*0.5,trust);
+#ifdef REGIONAL
+    y=lerp(y,origA,hold);
+#endif
+    yOut[id.xy]=y;
     if(((id.x|id.y)&1)==0) {
         float2 uv=(id.xy+1)*inv;
         float2 cc=(ca.SampleLevel(linearClamp,uv-delta*inv,0)+cb.SampleLevel(linearClamp,uv+delta*inv,0))*0.5;
-        uvOut[id.xy/2]=lerp((ca[id.xy/2]+cb[id.xy/2])*0.5,cc,trust);
+        float2 chroma=lerp((ca[id.xy/2]+cb[id.xy/2])*0.5,cc,trust);
+#ifdef REGIONAL
+        chroma=lerp(chroma,ca[id.xy/2],hold);
+#endif
+        uvOut[id.xy/2]=chroma;
     }
 }
 

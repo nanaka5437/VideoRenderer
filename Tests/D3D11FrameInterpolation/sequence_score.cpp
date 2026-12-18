@@ -11,9 +11,12 @@ void read(std::ifstream &in, Image &img)
     if (!in.read((char *)img.data(), img.size()))
         throw std::runtime_error("short sequence");
 }
-int main()
+int main(int argc, char **argv)
 {
-    std::ofstream out("sequence-scores.csv");
+    const bool regional = argc == 2 && std::string(argv[1]) == "--regional";
+    if (argc != 1 && !regional)
+        return 1;
+    std::ofstream out(regional ? "regional-scores.csv" : "sequence-scores.csv");
     out.precision(12);
     out << "key,clip,index,method,mse,ssim,mae,delta_mae\n";
     for (auto [w, h] : std::vector<std::pair<int, int>>{{720, 480},
@@ -33,7 +36,7 @@ int main()
             h = 1080;
         }
         int size = w * h;
-        for (std::string method : {"adaptive", "temporal"})
+        for (std::string method : {regional ? "temporal" : "adaptive", regional ? "regional" : "temporal"})
         {
             std::ifstream src(key + ".seq", std::ios::binary), mid(method + key + ".y", std::ios::binary);
             if (!src && key == "long")

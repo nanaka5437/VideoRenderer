@@ -122,14 +122,15 @@ static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> ctx;
 using Shader = ComPtr<ID3D11ComputeShader>;
 using Query = ComPtr<ID3D11Query>;
-static bool temporal = false;
+static bool temporal = false, regional = false;
+static Shader regions;
 static const char *inputRate = "30";
 static Shader detect, down, first, searchCS, mid, synth;
 
 Shader compile(const char *entry, bool coarse = false)
 {
     ComPtr<ID3DBlob> code, errors;
-    D3D_SHADER_MACRO defs[7]{};
+    D3D_SHADER_MACRO defs[8]{};
     int n = 0;
     if (coarse)
         defs[n++] = {"FIRST", "1"};
@@ -141,6 +142,8 @@ Shader compile(const char *entry, bool coarse = false)
 #if defined(ADAPTIVE) || defined(ADAPTIVE_STRONG)
     defs[n++] = {"ADAPTIVE", "1"};
 #endif
+    if (regional)
+        defs[n++] = {"REGIONAL", "1"};
     if (temporal)
     {
         defs[n++] = {"TEMPORAL", "1"};
@@ -248,6 +251,11 @@ struct Interpolator
         Tex a, b, mv;
     } levels[4];
     Tex middle, cut, previous, history, next;
+    UINT columns = 1, rows = 1;
+    void saveTrace(std::ostream &out)
+    {
+        history.save(out, 16 * columns, rows);
+    }
     void reset()
     {
         if (!temporal)
@@ -268,8 +276,13 @@ struct Interpolator
         if (temporal)
         {
             previous.make(divUp(w, 8), divUp(h, 8), DXGI_FORMAT_R16G16B16A16_FLOAT);
-            history.make(1, 11, DXGI_FORMAT_R32G32B32A32_FLOAT);
-            next.make(1, 11, DXGI_FORMAT_R32G32B32A32_FLOAT);
+            if (regional)
+            {
+                columns += divUp(w, 64);
+                rows = divUp(h, 64);
+            }
+            history.make(columns, rows * 11, DXGI_FORMAT_R32G32B32A32_FLOAT);
+            next.make(columns, rows * 11, DXGI_FORMAT_R32G32B32A32_FLOAT);
             reset();
         }
         for (auto &l : levels)
@@ -303,6 +316,9 @@ struct Interpolator
             ctx->CSSetUnorderedAccessViews(4, 1, next.uav.GetAddressOf(), nullptr);
         }
         dispatch(detect, 1, 1, levels[3].a, levels[3].b, nullptr, &cut, nullptr, nullptr);
+        if (regional)
+            dispatch(regions, columns - 1, rows, levels[2].a, levels[2].b, nullptr, nullptr, nullptr, nullptr,
+                     nullptr, nullptr, &cut);
 #ifdef USE_NVOF
         of.run(full.a, full.b, full.mv);
 #else
@@ -469,12 +485,12 @@ void test(UINT w, UINT h, FILE *csv, bool bench)
 // Consecutive, independent clips. Keep withheld pictures off the GPU.
 void sequences()
 {
-    const std::string prefix = temporal ? "temporal" : "adaptive";
+    const std::string prefix = regional ? "regional" : temporal ? "temporal" : "adaptive";
     const bool native = std::string(inputRate) == "60";
     if (temporal && !native && std::string(inputRate) != "30")
         throw E_INVALIDARG;
     const bool extended = GetFileAttributesW(L"long.seq") != INVALID_FILE_ATTRIBUTES;
-    const std::string label = native ? "native" : prefix;
+    const std::string label = native ? (regional ? "regional-native" : "native") : prefix;
     std::ofstream trace;
     if (temporal)
         trace.open(label + ".bin", std::ios::binary);
@@ -538,7 +554,7 @@ void sequences()
                     if (!native)
                         engine.result.y.save(out, w, h);
                     if (temporal)
-                        engine.history.save(trace, 16, 1);
+                        engine.saveTrace(trace);
                 }
                 pair.a = frame;
             }
@@ -605,14 +621,14 @@ void stream(UINT w, UINT h)
     out.write((char *)buf.data(), bytes);
     std::ofstream trace;
     if (temporal)
-        trace.open("cadence.bin", std::ios::binary);
+        trace.open(regional ? "regions.bin" : "cadence.bin", std::ios::binary);
     int n = 1;
     while (in.read((char *)buf.data(), bytes))
     {
         p.b.upload(buf.data(), w, h);
         engine.run(p);
         if (temporal)
-            engine.history.save(trace, 16, 1);
+            engine.saveTrace(trace);
         engine.result.y.save(out, w, h);
         engine.result.uv.save(out, w, h / 2);
         out.write((char *)buf.data(), bytes);
@@ -646,11 +662,12 @@ try
     ComPtr<ID3D11SamplerState> sampler;
     CHECK(device->CreateSamplerState(&sd, &sampler));
     ctx->CSSetSamplers(0, 1, sampler.GetAddressOf());
-    if (argc >= 3 && std::string(argv[1]) == "--temporal")
+    if (argc >= 3 && (std::string(argv[1]) == "--temporal" || std::string(argv[1]) == "--regional"))
     {
 #if !defined(ADAPTIVE) && !defined(ADAPTIVE_STRONG)
         throw E_INVALIDARG;
 #endif
+        regional = std::string(argv[1]) == "--regional";
         temporal = true;
         inputRate = argv[2];
         if (std::string(inputRate) != "24" && std::string(inputRate) != "30" &&
@@ -661,6 +678,8 @@ try
         if (argc < 2)
             throw E_INVALIDARG;
     }
+    if (regional)
+        regions = compile("classifyRegion");
     detect = compile("detect");
     down = compile("down");
     first = compile("search", true);
