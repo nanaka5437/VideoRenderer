@@ -93,6 +93,7 @@ private:
 	REFERENCE_TIME m_rtPreparation = 0; // time from the arrival of a sample until its pictures can be drawn, the longest one lately
 	std::atomic<const wchar_t*> m_strInterpolationBypass{L"waiting"}; // nullptr if the current sample qualifies
 	std::atomic<REFERENCE_TIME> m_rtSampleLead{0};
+	bool m_bSampleDeliveredEarly = false;
 	std::atomic<float> m_interpolationRatio{0};
 	bool m_bVPScalingAllowed = false; // by the settings. m_bVPScaling is off while pictures are interpolated.
 	int m_iVPScalingDelay = 0;        // number of samples until it changes

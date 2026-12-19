@@ -726,6 +726,7 @@ void CDX11VideoProcessor::ReleaseVP()
 	m_bFilmPicture = false;
 	m_filmRate = 0.0f;
 	m_rtSampleLead = 0;
+	m_bSampleDeliveredEarly = false;
 	m_rtPictureCost = 0;
 	m_rtPreparation = 0;
 	m_TexResize.Release();
@@ -2637,6 +2638,7 @@ HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 			interpolationBypass = L"waiting";
 		}
 	}
+	m_bSampleDeliveredEarly = m_rtSampleLead.load() > 0;
 	m_strInterpolationBypass = interpolationBypass;
 	if (!interpolationBypass && bFilm) {
 		m_rtStart = rtPrevious; // this sample may complete no picture
@@ -2656,6 +2658,7 @@ HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 
 	// always Render(1) a frame after CopySample()
 	hr = Render(1, rtStart);
+	m_bSampleDeliveredEarly = false;
 	m_pFilter->m_DrawStats.Add(GetPreciseTick());
 	if (m_pFilter->m_filterState == State_Running) {
 		m_pFilter->StreamTime(rtClock);
@@ -3549,8 +3552,10 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 		DLogIf(FAILED(hr), L"WaitForVBlank failed with error {}", HR2Str(hr));
 	}
 
-	if (m_bAdjustPresentTime || !m_strInterpolationBypass.load()) {
-		SyncFrameToStreamTime(frameStartTime);
+	const bool bInterpolating = !m_strInterpolationBypass.load();
+	if (m_bAdjustPresentTime || bInterpolating || m_bSampleDeliveredEarly) {
+		const LONGLONG maxSleepMs = (bInterpolating || m_bSampleDeliveredEarly) ? 100 : 41;
+		SyncFrameToStreamTime(frameStartTime, maxSleepMs);
 	}
 
 	g_bPresent = true;
@@ -5034,6 +5039,7 @@ void CDX11VideoProcessor::Flush()
 
 	m_rtStart = 0;
 	m_rtSampleLead = 0;
+	m_bSampleDeliveredEarly = false;
 	m_interpolator.Forget();
 	m_fieldMatcher.Forget();
 	m_pulldownTimes.Reset();
