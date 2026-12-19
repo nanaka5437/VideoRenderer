@@ -118,14 +118,26 @@ STDMETHODIMP CVideoRendererInputPin::GetAllocatorRequirements(ALLOCATOR_PROPERTI
 STDMETHODIMP CVideoRendererInputPin::ReceiveConnection(IPin* pConnector, const AM_MEDIA_TYPE* pmt)
 {
 	DLog(L"CVideoRendererInputPin::ReceiveConnection()");
+	CheckPointer(pConnector, E_POINTER);
+	CheckPointer(pmt, E_POINTER);
 
 	CAutoLock cObjectLock(m_pLock);
 
 	if (m_Connected) {
+		if (pConnector != m_Connected) {
+			return VFW_E_ALREADY_CONNECTED;
+		}
+
 		CMediaType mt(*pmt);
 
 		if (FAILED(CheckMediaType(&mt))) {
 			return VFW_E_TYPE_NOT_ACCEPTED;
+		}
+
+		if (FrameInVideoMem()) {
+			return SetMediaType(&mt) == S_OK
+				? S_OK
+				: VFW_E_TYPE_NOT_ACCEPTED;
 		}
 
 		ALLOCATOR_PROPERTIES props, actual;
@@ -134,13 +146,11 @@ STDMETHODIMP CVideoRendererInputPin::ReceiveConnection(IPin* pConnector, const A
 		if (FAILED(GetAllocator(&pMemAllocator))
 				|| FAILED(pMemAllocator->Decommit())
 				|| FAILED(pMemAllocator->GetProperties(&props))) {
-			return FrameInVideoMem()
-				? S_OK // hack for Microsoft DTV-DVD Video Decoder
-				: E_FAIL;
+			return E_FAIL;
 		}
 
 		CMediaType mtNew(*pmt);
-		props.cbBuffer = m_pBaseRenderer->CalcImageSize(mtNew, !FrameInVideoMem());
+		props.cbBuffer = m_pBaseRenderer->CalcImageSize(mtNew, true);
 
 		if (FAILED(pMemAllocator->SetProperties(&props, &actual))
 				|| actual.cbBuffer < props.cbBuffer
