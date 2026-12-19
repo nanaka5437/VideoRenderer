@@ -636,15 +636,12 @@ HRESULT CMpcVideoRenderer::Receive(IMediaSample* pSample)
 				return NOERROR;
 
 			m_bInReceive = TRUE;
+			if (m_State == State_Paused && m_pMediaSample) {
+				CAutoLock cRendererLock(&m_RendererLock);
+				DoRenderSample(m_pMediaSample);
+			}
 		}
 		Ready();
-	}
-
-	if (m_State == State_Paused) {
-		m_bInReceive = FALSE;
-
-		CAutoLock cRendererLock(&m_RendererLock);
-		DoRenderSample(m_pMediaSample);
 	}
 
 	// Having set an advise link with the clock we sit and wait. We may be
@@ -1396,8 +1393,6 @@ STDMETHODIMP_(void) CMpcVideoRenderer::SetSettings(const Settings_t& setings)
 
 	if (m_State == State_Paused) {
 		if (!m_bValidBuffer && m_pMediaSample) {
-			m_bInReceive = FALSE;
-
 			DoRenderSample(m_pMediaSample);
 		}
 		Redraw();
