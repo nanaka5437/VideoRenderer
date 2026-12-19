@@ -260,3 +260,28 @@ TEST(CopyPlaneAsIs_rows)
 		}
 	}
 }
+
+TEST(GetBIHfromVIHs_RejectsInvalidFormat)
+{
+	CHECK(GetBIHfromVIHs(nullptr) == nullptr);
+
+	AM_MEDIA_TYPE mt = {};
+	mt.formattype = FORMAT_VideoInfo2;
+	mt.pbFormat = nullptr;
+	mt.cbFormat = sizeof(VIDEOINFOHEADER2);
+	CHECK(GetBIHfromVIHs(&mt) == nullptr);
+
+	VIDEOINFOHEADER2 vih2 = {};
+	mt.pbFormat = reinterpret_cast<BYTE*>(&vih2);
+	mt.cbFormat = sizeof(VIDEOINFOHEADER2) - 1;
+	CHECK(GetBIHfromVIHs(&mt) == nullptr);
+
+	mt.cbFormat = sizeof(VIDEOINFOHEADER2);
+	CHECK(GetBIHfromVIHs(&mt) == &vih2.bmiHeader);
+
+	DXVA2_ExtendedFormat exFmt = {};
+	exFmt.VideoTransferMatrix = MFVideoTransferMatrix_BT2020_12;
+	mp_colorspace csp = {};
+	set_colorspace(exFmt, csp);
+	CHECK(csp.space == MP_CSP_BT_2020_NC);
+}

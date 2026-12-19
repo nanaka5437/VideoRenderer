@@ -70,14 +70,14 @@ std::wstring MediaType2Str(const CMediaType *pmt)
 	str += std::format(L"\nSubType   : {}", FmtParams.str);
 
 	str.append(L"\nFormatType: ");
-	if (pmt->formattype == FORMAT_VideoInfo2) {
+	if (pmt->formattype == FORMAT_VideoInfo2 && pmt->pbFormat && pmt->cbFormat >= sizeof(VIDEOINFOHEADER2)) {
 		str.append(L"VideoInfo2");
 		const VIDEOINFOHEADER2* vih2 = (VIDEOINFOHEADER2*)pmt->pbFormat;
 		str += std::format(L"\nBimapSize : {} x {}", vih2->bmiHeader.biWidth, vih2->bmiHeader.biHeight);
 		str += std::format(L"\nSourceRect: ({}, {}, {}, {})", vih2->rcSource.left, vih2->rcSource.top, vih2->rcSource.right, vih2->rcSource.bottom);
 		str += std::format(L"\nSizeImage : {} bytes", vih2->bmiHeader.biSizeImage);
 	}
-	else if (pmt->formattype == FORMAT_VideoInfo) {
+	else if (pmt->formattype == FORMAT_VideoInfo && pmt->pbFormat && pmt->cbFormat >= sizeof(VIDEOINFOHEADER)) {
 		str.append(L"VideoInfo");
 		const VIDEOINFOHEADER* vih = (VIDEOINFOHEADER*)pmt->pbFormat;
 		str += std::format(L"\nBimapSize : {} x {}", vih->bmiHeader.biWidth, vih->bmiHeader.biHeight);
@@ -991,7 +991,8 @@ void set_colorspace(const DXVA2_ExtendedFormat extfmt, mp_colorspace& colorspace
 	case DXVA2_VideoTransferMatrix_BT709:     colorspace.space = MP_CSP_BT_709;     break;
 	case DXVA2_VideoTransferMatrix_BT601:     colorspace.space = MP_CSP_BT_601;     break;
 	case DXVA2_VideoTransferMatrix_SMPTE240M: colorspace.space = MP_CSP_SMPTE_240M; break;
-	case MFVideoTransferMatrix_BT2020_10:     colorspace.space = MP_CSP_BT_2020_NC; break;
+	case MFVideoTransferMatrix_BT2020_10:
+	case MFVideoTransferMatrix_BT2020_12:     colorspace.space = MP_CSP_BT_2020_NC; break;
 	case VIDEOTRANSFERMATRIX_FCC:             colorspace.space = MP_CSP_FCC_;       break;
 	case VIDEOTRANSFERMATRIX_YCgCo:           colorspace.space = MP_CSP_YCGCO;      break;
 	default:
@@ -1030,11 +1031,15 @@ void set_colorspace(const DXVA2_ExtendedFormat extfmt, mp_colorspace& colorspace
 
 BITMAPINFOHEADER* GetBIHfromVIHs(const AM_MEDIA_TYPE* pmt)
 {
-	if (pmt->formattype == FORMAT_VideoInfo2) {
+	if (!pmt || !pmt->pbFormat) {
+		return nullptr;
+	}
+
+	if (pmt->formattype == FORMAT_VideoInfo2 && pmt->cbFormat >= sizeof(VIDEOINFOHEADER2)) {
 		return &((VIDEOINFOHEADER2*)pmt->pbFormat)->bmiHeader;
 	}
 
-	if (pmt->formattype == FORMAT_VideoInfo) {
+	if (pmt->formattype == FORMAT_VideoInfo && pmt->cbFormat >= sizeof(VIDEOINFOHEADER)) {
 		return &((VIDEOINFOHEADER*)pmt->pbFormat)->bmiHeader;
 	}
 
@@ -1052,10 +1057,10 @@ HRESULT SaveToBMP(BYTE* src, const UINT src_pitch, const UINT width, const UINT 
 	}
 
 	const UINT tablecolors = (bitdepth == 8) ? 256 : 0;
-	const UINT dst_pitch = width * bitdepth / 8;
+	const UINT dst_pitch = CalcDibRowPitch(width, bitdepth);
 	const UINT len = dst_pitch * height;
 
-	std::unique_ptr<BYTE[]> dib(new(std::nothrow) BYTE[sizeof(BITMAPINFOHEADER) + tablecolors * 4 + len]);
+	std::unique_ptr<BYTE[]> dib(new(std::nothrow) BYTE[sizeof(BITMAPINFOHEADER) + tablecolors * 4 + len]{});
 
 	if (dib) {
 		BITMAPINFOHEADER* bih = (BITMAPINFOHEADER*)dib.get();
@@ -1179,11 +1184,28 @@ HRESULT SaveToImage(BYTE* src, const UINT pitch, const UINT width, const UINT he
 	if (SUCCEEDED(hr)) {
 		hr = pFrame->SetSize(width, height);
 	}
+	const WICPixelFormatGUID srcFormat = format;
 	if (SUCCEEDED(hr)) {
 		hr = pFrame->SetPixelFormat(&format);
 	}
 	if (SUCCEEDED(hr)) {
-		hr = pFrame->WritePixels(height, pitch, pitch * height, src);
+		if (format == srcFormat) {
+			hr = pFrame->WritePixels(height, pitch, pitch * height, src);
+		}
+		else {
+			CComPtr<IWICBitmap> pBitmap;
+			CComPtr<IWICFormatConverter> pConverter;
+			hr = pWICFactory->CreateBitmapFromMemory(width, height, srcFormat, pitch, pitch * height, src, &pBitmap);
+			if (SUCCEEDED(hr)) {
+				hr = pWICFactory->CreateFormatConverter(&pConverter);
+			}
+			if (SUCCEEDED(hr)) {
+				hr = pConverter->Initialize(pBitmap, format, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
+			}
+			if (SUCCEEDED(hr)) {
+				hr = pFrame->WriteSource(pConverter, nullptr);
+			}
+		}
 	}
 	if (SUCCEEDED(hr)) {
 		hr = pFrame->Commit();
@@ -1243,7 +1265,7 @@ void GetExtendedFormatString(LPCSTR (&strs)[6], const DXVA2_ExtendedFormat exFor
 {
 	static LPCSTR chromalocation[] = { "unknown", "Center(MPEG-1)", nullptr, nullptr, nullptr, "Left(MPEG-2)", "TopLeft(PAL DV)", "TopLeft(Co-sited)" };
 	static LPCSTR nominalrange[] = { "unknown", "0-255", "16-235", "48-208" };
-	static LPCSTR transfermatrix[] = { "unknown", "BT.709", "BT.601", "SMPTE 240M", "BT.2020", nullptr, "FCC", "YCgCo" };
+	static LPCSTR transfermatrix[] = { "unknown", "BT.709", "BT.601", "SMPTE 240M", "BT.2020", "BT.2020", "FCC", "YCgCo" };
 	static LPCSTR lighting[] = { "unknown", "bright", "office", "dim", "dark" };
 	static LPCSTR primaries[] = { "unknown", "Reserved", "BT.709", "BT.470-4 System M", "BT.470-4 System B,G",
 		"SMPTE 170M", "SMPTE 240M", "EBU Tech. 3213", "SMPTE C", "BT.2020" };
