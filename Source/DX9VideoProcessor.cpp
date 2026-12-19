@@ -2775,7 +2775,7 @@ HRESULT CDX9VideoProcessor::ResizeShaderPass(IDirect3DTexture9* pTexture, IDirec
 		D3DSURFACE_DESC desc;
 		pRenderTarget->GetDesc(&desc);
 
-		if (resizerX == resizerY) {
+		if (m_iUpscaling == UPSCALE_Jinc2 && resizerX == m_pShaderUpscaleX.p && resizerY == m_pShaderUpscaleY.p) {
 			// one pass resize
 			hr = m_pD3DDevEx->SetRenderTarget(0, pRenderTarget);
 			hr = TextureResizeShader(pTexture, srcRect, dstRect, resizerX, m_iRotation, m_bFlip);
@@ -2799,6 +2799,7 @@ HRESULT CDX9VideoProcessor::ResizeShaderPass(IDirect3DTexture9* pTexture, IDirec
 			hr = m_TexResize.Create(m_pD3DDevEx, D3DFMT_A16B16G16R16F,texWidth, texHeight, D3DUSAGE_RENDERTARGET);
 			if (FAILED(hr)) {
 				DLog(L"CDX9VideoProcessor::ProcessTex() : m_TexResize.Create() failed with error {}", HR2Str(hr));
+				m_pD3DDevEx->SetRenderTarget(0, pRenderTarget);
 				return TextureCopyRect(pTexture, srcRect, dstRect, D3DTEXF_LINEAR, m_iRotation, m_bFlip);
 			}
 		}

@@ -352,9 +352,16 @@ HRESULT CDX11VideoProcessor::TextureResizeShader(
 		return hr;
 	}
 
+	const float scaleX = (iRotation == 90 || iRotation == 270)
+		? (float)srcRect.Width() / dstRect.Height()
+		: (float)srcRect.Width() / dstRect.Width();
+	const float scaleY = (iRotation == 90 || iRotation == 270)
+		? (float)srcRect.Height() / dstRect.Width()
+		: (float)srcRect.Height() / dstRect.Height();
+
 	const FLOAT constants[][4] = {
 		{(float)Tex.desc.Width, (float)Tex.desc.Height, 1.0f / Tex.desc.Width, 1.0f / Tex.desc.Height},
-		{(float)srcRect.Width() / dstRect.Width(), (float)srcRect.Height() / dstRect.Height(), 0, 0}
+		{scaleX, scaleY, 0, 0}
 	};
 
 	D3D11_MAPPED_SUBRESOURCE mr;
@@ -3545,14 +3552,19 @@ void CDX11VideoProcessor::UpdateTexures()
 	HRESULT hr = S_OK;
 
 	if (m_D3D11VP.IsReady()) {
+		UINT outW = m_srcRectWidth;
+		UINT outH = m_srcRectHeight;
+		if (m_iRotation == 90 || m_iRotation == 270) {
+			std::swap(outW, outH);
+		}
 		if (m_bVPScaling) {
 			CSize texsize = m_videoRect.Size();
 			hr = m_TexConvertOutput.CheckCreate(m_pDevice, m_D3D11OutputFmt, texsize.cx, texsize.cy, Tex2D_DefaultShaderRTarget);
 			if (FAILED(hr)) {
-				hr = m_TexConvertOutput.CheckCreate(m_pDevice, m_D3D11OutputFmt, m_srcRectWidth, m_srcRectHeight, Tex2D_DefaultShaderRTarget);
+				hr = m_TexConvertOutput.CheckCreate(m_pDevice, m_D3D11OutputFmt, outW, outH, Tex2D_DefaultShaderRTarget);
 			}
 		} else {
-			hr = m_TexConvertOutput.CheckCreate(m_pDevice, m_D3D11OutputFmt, m_srcRectWidth, m_srcRectHeight, Tex2D_DefaultShaderRTarget);
+			hr = m_TexConvertOutput.CheckCreate(m_pDevice, m_D3D11OutputFmt, outW, outH, Tex2D_DefaultShaderRTarget);
 		}
 	}
 	else {
@@ -3822,7 +3834,7 @@ HRESULT CDX11VideoProcessor::ResizeShaderPass(const Tex2D_t& Tex, ID3D11Texture2
 		D3D11_TEXTURE2D_DESC desc;
 		pRenderTarget->GetDesc(&desc);
 
-		if (resizerX == resizerY) {
+		if (m_iUpscaling == UPSCALE_Jinc2 && resizerX == m_pShaderUpscaleX.p && resizerY == m_pShaderUpscaleY.p) {
 			// one pass resize
 			hr = TextureResizeShader(Tex, pRenderTarget, srcRect, dstRect, resizerX, rotation, m_bFlip);
 			DLogIf(FAILED(hr), L"CDX11VideoProcessor::ResizeShaderPass() : failed with error {}", HR2Str(hr));
@@ -4880,6 +4892,7 @@ void CDX11VideoProcessor::SetRotation(int value)
 	m_iRotation = value;
 	if (m_D3D11VP.IsReady()) {
 		m_D3D11VP.SetRotation(static_cast<D3D11_VIDEO_PROCESSOR_ROTATION>(value / 90));
+		UpdateTexures();
 	}
 }
 
