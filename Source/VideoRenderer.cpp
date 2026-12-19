@@ -361,23 +361,24 @@ CMpcVideoRenderer::~CMpcVideoRenderer()
 {
 	DLog(L"CMpcVideoRenderer::~CMpcVideoRenderer()");
 
-	UnregisterClassW(g_szClassName, g_hInst);
-
 	if (m_hWndParentMain) {
 		RemoveParentWndProc(m_hWndParentMain);
-	}
-
-	if (m_bExclusiveScreen && !m_bIsD3DFullscreen && m_hWndParentMain) {
-		PostMessageW(m_hWndParentMain, WM_SWITCH_FULLSCREEN, 0, 0);
+		if (m_bExclusiveScreen && !m_bIsD3DFullscreen) {
+			PostMessageW(m_hWndParentMain, WM_SWITCH_FULLSCREEN, 0, 0);
+		}
+		m_hWndParentMain = nullptr;
 	}
 
 	m_VideoProcessor.reset();
 
 	if (m_hWndWindow) {
 		::SendMessageW(m_hWndWindow, WM_CLOSE, 0, 0);
+		m_hWndWindow = nullptr;
 	}
 
-	g_nInstance--; // always decrement g_nInstance in the destructor
+	if (--g_nInstance == 0) { // always decrement g_nInstance in the destructor
+		UnregisterClassW(g_szClassName, g_hInst);
+	}
 }
 
 void CMpcVideoRenderer::NewSegment(REFERENCE_TIME startTime)
@@ -1156,21 +1157,37 @@ HRESULT CMpcVideoRenderer::Init(const bool bCreateWindow/* = false*/)
 
 		m_hWndParentMain = hwnd;
 
-		// Set the property before subclassing so that ParentWndProc never sees a null pThis.
-		// Remember the previous value: if the window is already subclassed by another instance,
-		// its pointer must be restored rather than removed.
-		const HANDLE hPrevThis = GetPropW(m_hWndParentMain, g_pszThis);
-		SetPropW(m_hWndParentMain, g_pszThis, reinterpret_cast<HANDLE>(this));
-		auto lpPreviousProc = SetWindowLongPtrW(m_hWndParentMain, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(ParentWndProc));
-		if (lpPreviousProc && lpPreviousProc != reinterpret_cast<LONG_PTR>(ParentWndProc)) {
-			SetPropW(m_hWndParentMain, g_pszOldParentWndProc, reinterpret_cast<HANDLE>(lpPreviousProc));
-		} else {
-			if (hPrevThis) {
-				SetPropW(m_hWndParentMain, g_pszThis, hPrevThis);
+		if (m_hWndParentMain) {
+			// Set both properties before subclassing so ParentWndProc never sees null pThis or pfnOldProc.
+			// Remember previous values so failure does not clobber another instance's subclass.
+			const HANDLE hPrevThis = GetPropW(m_hWndParentMain, g_pszThis);
+			const HANDLE hPrevOldProc = GetPropW(m_hWndParentMain, g_pszOldParentWndProc);
+			const LONG_PTR curProc = GetWindowLongPtrW(m_hWndParentMain, GWLP_WNDPROC);
+
+			if (curProc && curProc != reinterpret_cast<LONG_PTR>(ParentWndProc)) {
+				SetPropW(m_hWndParentMain, g_pszThis, reinterpret_cast<HANDLE>(this));
+				SetPropW(m_hWndParentMain, g_pszOldParentWndProc, reinterpret_cast<HANDLE>(curProc));
+				auto lpPreviousProc = SetWindowLongPtrW(m_hWndParentMain, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(ParentWndProc));
+				if (lpPreviousProc && lpPreviousProc != reinterpret_cast<LONG_PTR>(ParentWndProc)) {
+					if (lpPreviousProc != curProc) {
+						SetPropW(m_hWndParentMain, g_pszOldParentWndProc, reinterpret_cast<HANDLE>(lpPreviousProc));
+					}
+				} else {
+					if (hPrevThis) {
+						SetPropW(m_hWndParentMain, g_pszThis, hPrevThis);
+					} else {
+						RemovePropW(m_hWndParentMain, g_pszThis);
+					}
+					if (hPrevOldProc) {
+						SetPropW(m_hWndParentMain, g_pszOldParentWndProc, hPrevOldProc);
+					} else {
+						RemovePropW(m_hWndParentMain, g_pszOldParentWndProc);
+					}
+					ASSERT(false);
+				}
 			} else {
-				RemovePropW(m_hWndParentMain, g_pszThis);
+				ASSERT(false);
 			}
-			ASSERT(false);
 		}
 	}
 
