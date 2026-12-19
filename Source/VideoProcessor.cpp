@@ -328,17 +328,12 @@ STDMETHODIMP CVideoProcessor::QueryInterface(REFIID riid, void **ppv)
 
 STDMETHODIMP_(ULONG) CVideoProcessor::AddRef()
 {
-	return InterlockedIncrement(&m_nRefCount);
+	return m_pFilter ? m_pFilter->AddRef() : 0;
 }
 
 STDMETHODIMP_(ULONG) CVideoProcessor::Release()
 {
-	ULONG uCount = InterlockedDecrement(&m_nRefCount);
-	if (uCount == 0) {
-		delete this;
-	}
-	// For thread safety, return a temporary variable.
-	return uCount;
+	return m_pFilter ? m_pFilter->Release() : 0;
 }
 
 // IMFVideoProcessor
