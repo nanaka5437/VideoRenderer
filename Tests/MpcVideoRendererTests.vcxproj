@@ -56,7 +56,7 @@
     <Link>
       <SubSystem>Console</SubSystem>
       <AdditionalLibraryDirectories>$(SolutionDir)_bin\lib\$(Configuration)_$(PlatformShortName)\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>BaseClasses.lib;strmiids.lib;winmm.lib;windowscodecs.lib;dxva2.lib;d3d9.lib;dxgi.lib;d3d11.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>BaseClasses.lib;minhook.lib;strmiids.lib;winmm.lib;windowscodecs.lib;dxva2.lib;d3d9.lib;dxgi.lib;d3d11.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -64,6 +64,7 @@
     <ClCompile Include="HelperTests.cpp" />
     <ClCompile Include="AllocatorTests.cpp" />
     <ClCompile Include="FilterTests.cpp" />
+    <ClCompile Include="RendererHookTests.cpp" />
     <ClCompile Include="Guids.cpp" />
     <ClCompile Include="..\Source\Helper.cpp" />
     <ClCompile Include="..\Source\csputils.cpp" />

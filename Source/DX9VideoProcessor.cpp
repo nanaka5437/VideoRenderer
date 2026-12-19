@@ -30,7 +30,7 @@
 #include "DX9VideoProcessor.h"
 #include "Utils/CPUInfo.h"
 
-#include "../external/minhook/include/MinHook.h"
+#include "RendererWindowHooks.h"
 
 static const ScalingShaderResId s_Upscaling9ResIDs[UPSCALE_COUNT] = {
 	{0,                           0,                           L"Nearest-neighbor"  },
@@ -187,92 +187,42 @@ HRESULT AlphaBlt(IDirect3DDevice9* pD3DDev, const RECT* pSrc, const RECT* pDst, 
 	return hr;
 }
 
-bool g_bInitVP = false;
+static RendererHook systemParameters(&SystemParametersInfoA);
+static RendererHook showWindow(&ShowWindow);
 
-typedef BOOL(WINAPI* pSystemParametersInfoA)(
-	_In_ UINT uiAction,
-	_In_ UINT uiParam,
-	_Pre_maybenull_ _Post_valid_ PVOID pvParam,
-	_In_ UINT fWinIni);
-
-pSystemParametersInfoA pOrigSystemParametersInfoA = nullptr;
-static BOOL WINAPI pNewSystemParametersInfoA(
-	_In_ UINT uiAction,
-	_In_ UINT uiParam,
-	_Pre_maybenull_ _Post_valid_ PVOID pvParam,
-	_In_ UINT fWinIni)
+static BOOL WINAPI OnSystemParametersInfoA(UINT action, UINT param, PVOID data, UINT flags)
 {
-	if (g_bInitVP) {
-		DLog(L"Blocking call SystemParametersInfoA({:#06x},..) function during initialization VP", uiAction);
+	decltype(systemParameters)::Call call(systemParameters);
+	if (RendererWindowHooks::IsInitVPThread()) {
+		DLog(L"Blocking SystemParametersInfoA({:#06x},..) during VP initialization", action);
 		return FALSE;
 	}
-	return pOrigSystemParametersInfoA(uiAction, uiParam, pvParam, fWinIni);
+	return call.Original()(action, param, data, flags);
 }
 
-typedef LONG(WINAPI* pSetWindowLongA)(
-	_In_ HWND hWnd,
-	_In_ int nIndex,
-	_In_ LONG dwNewLong);
-
-pSetWindowLongA pOrigSetWindowLongA = nullptr;
-static LONG WINAPI pNewSetWindowLongA(
-	_In_ HWND hWnd,
-	_In_ int nIndex,
-	_In_ LONG dwNewLong)
+static BOOL WINAPI OnShowWindow(HWND hwnd, int cmd)
 {
-	if (g_bInitVP) {
-		DLog(L"Blocking call SetWindowLongA() function during initialization VP");
-		return 0L;
-	}
-	return pOrigSetWindowLongA(hWnd, nIndex, dwNewLong);
-}
-
-typedef BOOL(WINAPI* pSetWindowPos)(
-	_In_ HWND hWnd,
-	_In_opt_ HWND hWndInsertAfter,
-	_In_ int X,
-	_In_ int Y,
-	_In_ int cx,
-	_In_ int cy,
-	_In_ UINT uFlags);
-
-pSetWindowPos pOrigSetWindowPos = nullptr;
-static BOOL WINAPI pNewSetWindowPos(
-	_In_ HWND hWnd,
-	_In_opt_ HWND hWndInsertAfter,
-	_In_ int X,
-	_In_ int Y,
-	_In_ int cx,
-	_In_ int cy,
-	_In_ UINT uFlags)
-{
-	if (g_bInitVP) {
-		DLog(L"call SetWindowPos() function during initialization VP");
-		uFlags |= SWP_ASYNCWINDOWPOS;
-	}
-	return pOrigSetWindowPos(hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags);
-}
-
-typedef BOOL(WINAPI* pShowWindow)(
-	_In_ HWND hWnd,
-	_In_ int nCmdShow);
-
-pShowWindow pOrigShowWindow = nullptr;
-static BOOL WINAPI pNewShowWindow(
-	_In_ HWND hWnd,
-	_In_ int nCmdShow)
-{
-	if (g_bInitVP) {
-		DLog(L"Blocking call ShowWindow() function during initialization VP");
+	decltype(showWindow)::Call call(showWindow);
+	if (RendererWindowHooks::IsInitVPThread()) {
+		DLog(L"Blocking ShowWindow during VP initialization");
 		return FALSE;
 	}
-	return pOrigShowWindow(hWnd, nCmdShow);
+	return call.Original()(hwnd, cmd);
 }
 
-template <typename T>
-inline bool HookFunc(T** ppSystemFunction, PVOID pHookFunction)
+static void AcquireDX9Hooks()
 {
-	return MH_CreateHook(*ppSystemFunction, pHookFunction, reinterpret_cast<LPVOID*>(ppSystemFunction)) == MH_OK;
+	RendererWindowHooks::Acquire();
+	const bool params = systemParameters.Acquire(OnSystemParametersInfoA);
+	const bool show = showWindow.Acquire(OnShowWindow);
+	DLogIf(!params || !show, L"Failed to install DX9 window hooks");
+}
+
+static void ReleaseDX9Hooks()
+{
+	RendererWindowHooks::Release();
+	systemParameters.Release();
+	showWindow.Release();
 }
 
 // CDX9VideoProcessor
@@ -328,11 +278,6 @@ CDX9VideoProcessor::CDX9VideoProcessor(CMpcVideoRenderer* pFilter, const Setting
 	SetDefaultDXVA2ProcAmpRanges(m_DXVA2ProcAmpRanges);
 	SetDefaultDXVA2ProcAmpValues(m_DXVA2ProcAmpValues);
 
-	pOrigSystemParametersInfoA = nullptr;
-	pOrigSetWindowLongA = nullptr;
-	pOrigSetWindowPos = nullptr;
-	pOrigShowWindow = nullptr;
-
 	m_evInit.Reset();
 	m_evResize.Reset();
 	m_evQuit.Reset();
@@ -361,10 +306,10 @@ CDX9VideoProcessor::~CDX9VideoProcessor()
 
 	m_pD3DEx.Release();
 
-	MH_RemoveHook(SystemParametersInfoA);
-	MH_RemoveHook(SetWindowLongA);
-	MH_RemoveHook(SetWindowPos);
-	MH_RemoveHook(ShowWindow);
+	if (m_bHooksInstalled) {
+		ReleaseDX9Hooks();
+		m_bHooksInstalled = false;
+	}
 }
 
 void CDX9VideoProcessor::DeviceThreadFunc()
@@ -399,27 +344,12 @@ HRESULT CDX9VideoProcessor::InitInternal(bool bFullCreate, bool* pChangeDevice)
 
 	CheckPointer(m_pD3DEx, E_FAIL);
 
-	if (!pOrigSystemParametersInfoA) {
-		pOrigSystemParametersInfoA = SystemParametersInfoA;
-		auto ret = HookFunc(&pOrigSystemParametersInfoA, pNewSystemParametersInfoA);
-		DLogIf(!ret, L"CDX9VideoProcessor::InitInternal() : hook for SystemParametersInfoA() fail");
-
-		pOrigSetWindowLongA = SetWindowLongA;
-		ret = HookFunc(&pOrigSetWindowLongA, pNewSetWindowLongA);
-		DLogIf(!ret, L"CDX9VideoProcessor::InitInternal() : hook for SetWindowLongA() fail");
-
-		pOrigSetWindowPos = SetWindowPos;
-		ret = HookFunc(&pOrigSetWindowPos, pNewSetWindowPos);
-		DLogIf(!ret, L"CDX9VideoProcessor::InitInternal() : hook for SetWindowPos() fail");
-
-		pOrigShowWindow = ShowWindow;
-		ret = HookFunc(&pOrigShowWindow, pNewShowWindow);
-		DLogIf(!ret, L"CDX9VideoProcessor::InitInternal() : hook for ShowWindow() fail");
-
-		MH_EnableHook(MH_ALL_HOOKS);
+	if (!m_bHooksInstalled) {
+		AcquireDX9Hooks();
+		m_bHooksInstalled = true;
 	}
 
-	g_bInitVP = true;
+	RendererWindowHooks::ScopedInitVPThread initVpGuard;
 
 	const UINT currentAdapter = GetAdapter(m_hWnd, m_pD3DEx);
 	bool bTryToReset = !bFullCreate && (currentAdapter == m_nCurrentAdapter) && m_pD3DDevEx;
@@ -523,11 +453,9 @@ HRESULT CDX9VideoProcessor::InitInternal(bool bFullCreate, bool* pChangeDevice)
 	}
 
 	if (FAILED(hr)) {
-		g_bInitVP = false;
 		return hr;
 	}
 	if (!m_pD3DDevEx) {
-		g_bInitVP = false;
 		return E_FAIL;
 	}
 
@@ -545,7 +473,6 @@ HRESULT CDX9VideoProcessor::InitInternal(bool bFullCreate, bool* pChangeDevice)
 		if (FAILED(hr)) {
 			DLog(L"CDX9VideoProcessor::InitInternal() : ResetDevice() failed with error {}", HR2Str(hr));
 			ReleaseDevice();
-			g_bInitVP = false;
 			return E_FAIL;
 		}
 
@@ -553,14 +480,12 @@ HRESULT CDX9VideoProcessor::InitInternal(bool bFullCreate, bool* pChangeDevice)
 		if (FAILED(hr)) {
 			DLog(L"CDX9VideoProcessor::InitInternal() : m_DXVA2VP.InitVideoService() failed with error {}", HR2Str(hr));
 			ReleaseDevice();
-			g_bInitVP = false;
 			return E_FAIL;
 		}
 
 		if (m_pFilter->m_inputMT.IsValid()) {
 			if (!InitMediaType(&m_pFilter->m_inputMT)) { // restore DXVA2VideoProcessor after m_DXVA2VP.InitVideoService()
 				ReleaseDevice();
-				g_bInitVP = false;
 				return E_FAIL;
 			}
 		}
@@ -577,7 +502,6 @@ HRESULT CDX9VideoProcessor::InitInternal(bool bFullCreate, bool* pChangeDevice)
 				|| FAILED(hr2 = m_SyncLine.InitDeviceObjects(m_pD3DDevEx))) {
 			DLog(L"CDX9VideoProcessor::InitInternal() : stats initialization failed with error {}", HR2Str(hr2));
 			ReleaseDevice();
-			g_bInitVP = false;
 			return hr2;
 		}
 
@@ -629,7 +553,7 @@ HRESULT CDX9VideoProcessor::InitInternal(bool bFullCreate, bool* pChangeDevice)
 		m_pCopyGpuFn = CopyPlaneAsIs;
 	}
 
-	g_bInitVP = false;
+	initVpGuard.Release();
 
 	m_pFilter->OnDisplayModeChange();
 	UpdateStatsStatic();
@@ -648,7 +572,7 @@ HRESULT CDX9VideoProcessor::ResetInternal()
 	DLog(L"CDX9VideoProcessor::ResetInternal()");
 	HRESULT hr = E_FAIL;
 
-	g_bInitVP = true;
+	RendererWindowHooks::ScopedInitVPThread initVpGuard;
 
 	if (m_pD3DDevEx) {
 		if (m_pFilter->m_bExclusiveScreen) {
@@ -672,8 +596,6 @@ HRESULT CDX9VideoProcessor::ResetInternal()
 	if (FAILED(hr)) {
 		hr = InitInternal(true, nullptr);
 	}
-
-	g_bInitVP = false;
 
 	return hr;
 }

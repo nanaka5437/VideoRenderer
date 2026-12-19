@@ -36,61 +36,7 @@
 
 #include <dxgi1_6.h>
 
-#include "../external/minhook/include/MinHook.h"
-
-bool g_bPresent = false;
-bool g_bCreateSwapChain = false;
-HWND g_hWnd = nullptr;
-
-typedef BOOL(WINAPI* pSetWindowPos)(
-	_In_ HWND hWnd,
-	_In_opt_ HWND hWndInsertAfter,
-	_In_ int X,
-	_In_ int Y,
-	_In_ int cx,
-	_In_ int cy,
-	_In_ UINT uFlags);
-
-pSetWindowPos pOrigSetWindowPosDX11 = nullptr;
-static BOOL WINAPI pNewSetWindowPosDX11(
-	_In_ HWND hWnd,
-	_In_opt_ HWND hWndInsertAfter,
-	_In_ int X,
-	_In_ int Y,
-	_In_ int cx,
-	_In_ int cy,
-	_In_ UINT uFlags)
-{
-	if (g_bPresent && g_hWnd == hWnd) {
-		DLog(L"call SetWindowPos() function during Present()");
-		uFlags |= SWP_ASYNCWINDOWPOS;
-	}
-	return pOrigSetWindowPosDX11(hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags);
-}
-
-typedef LONG(WINAPI* pSetWindowLongA)(
-	_In_ HWND hWnd,
-	_In_ int nIndex,
-	_In_ LONG dwNewLong);
-
-pSetWindowLongA pOrigSetWindowLongADX11 = nullptr;
-static LONG WINAPI pNewSetWindowLongADX11(
-	_In_ HWND hWnd,
-	_In_ int nIndex,
-	_In_ LONG dwNewLong)
-{
-	if (g_bCreateSwapChain && g_hWnd == hWnd) {
-		DLog(L"Blocking call SetWindowLongA() function during create fullscreen swap chain");
-		return 0L;
-	}
-	return pOrigSetWindowLongADX11(hWnd, nIndex, dwNewLong);
-}
-
-template <typename T>
-inline bool HookFunc(T** ppSystemFunction, PVOID pHookFunction)
-{
-	return MH_CreateHook(*ppSystemFunction, pHookFunction, reinterpret_cast<LPVOID*>(ppSystemFunction)) == MH_OK;
-}
+#include "RendererWindowHooks.h"
 
 static const ScalingShaderResId s_Upscaling11ResIDs[UPSCALE_COUNT] = {
 	{0,                            0,                            L"Nearest-neighbor"  },
@@ -460,15 +406,8 @@ CDX11VideoProcessor::CDX11VideoProcessor(CMpcVideoRenderer* pFilter, const Setti
 	SetDefaultDXVA2ProcAmpRanges(m_DXVA2ProcAmpRanges);
 	SetDefaultDXVA2ProcAmpValues(m_DXVA2ProcAmpValues);
 
-	pOrigSetWindowPosDX11 = SetWindowPos;
-	auto ret = HookFunc(&pOrigSetWindowPosDX11, pNewSetWindowPosDX11);
-	DLogIf(!ret, L"CDX11VideoProcessor::CDX11VideoProcessor() : hook for SetWindowPos() fail");
-
-	pOrigSetWindowLongADX11 = SetWindowLongA;
-	ret = HookFunc(&pOrigSetWindowLongADX11, pNewSetWindowLongADX11);
-	DLogIf(!ret, L"CDX11VideoProcessor::CDX11VideoProcessor() : hook for SetWindowLongA() fail");
-
-	MH_EnableHook(MH_ALL_HOOKS);
+	RendererWindowHooks::Acquire();
+	m_bHooksInstalled = true;
 
 	CComPtr<IDXGIAdapter> pDXGIAdapter;
 	for (UINT adapter = 0; m_pDXGIFactory1->EnumAdapters(adapter, &pDXGIAdapter) != DXGI_ERROR_NOT_FOUND; ++adapter) {
@@ -514,8 +453,10 @@ CDX11VideoProcessor::~CDX11VideoProcessor()
 
 	m_pDXGIFactory1.Release();
 
-	MH_RemoveHook(SetWindowPos);
-	MH_RemoveHook(SetWindowLongA);
+	if (m_bHooksInstalled) {
+		RendererWindowHooks::Release();
+		m_bHooksInstalled = false;
+	}
 }
 
 void CDX11VideoProcessor::FillDisplayParams()
@@ -591,7 +532,7 @@ HRESULT CDX11VideoProcessor::Init(const HWND hwnd, const bool displayHdrChanged,
 	DLog(L"CDX11VideoProcessor::Init()");
 
 	const bool bWindowChanged = displayHdrChanged || (m_hWnd != hwnd);
-	g_hWnd = m_hWnd = hwnd;
+	RendererWindowHooks::window = m_hWnd = hwnd;
 
 	FillDisplayParams();
 
@@ -1851,9 +1792,9 @@ HRESULT CDX11VideoProcessor::InitSwapChain(bool bWindowChanged)
 		fullscreenDesc.RefreshRate.Denominator = 1;
 		fullscreenDesc.Windowed = FALSE;
 
-		g_bCreateSwapChain = true;
+		RendererWindowHooks::creatingSwapChain = true;
 		hr = m_pDXGIFactory2->CreateSwapChainForHwnd(m_pDevice, m_hWnd, &desc1, &fullscreenDesc, nullptr, &m_pDXGISwapChain1);
-		g_bCreateSwapChain = false;
+		RendererWindowHooks::creatingSwapChain = false;
 		DLogIf(FAILED(hr), L"CDX11VideoProcessor::InitSwapChain() : CreateSwapChainForHwnd(fullscreen) failed with error {}", HR2Str(hr));
 
 		m_lastFullscreenHMonitor = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTOPRIMARY);
@@ -3558,9 +3499,9 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 		SyncFrameToStreamTime(frameStartTime, maxSleepMs);
 	}
 
-	g_bPresent = true;
+	RendererWindowHooks::presenting = true;
 	hr = m_pDXGISwapChain1->Present(1, 0);
-	g_bPresent = false;
+	RendererWindowHooks::presenting = false;
 	DLogIf(FAILED(hr), L"CDX11VideoProcessor::Render() : Present() failed with error {}", HR2Str(hr));
 
 	m_RenderStats.presentticks = GetPreciseTick() - tick3;
@@ -3614,9 +3555,9 @@ HRESULT CDX11VideoProcessor::FillBlack()
 			m_pSamplerLinear);
 	}
 
-	g_bPresent = true;
+	RendererWindowHooks::presenting = true;
 	hr = m_pDXGISwapChain1->Present(1, 0);
-	g_bPresent = false;
+	RendererWindowHooks::presenting = false;
 	DLogIf(FAILED(hr), L"CDX11VideoProcessor::FillBlack() : Present() failed with error {}", HR2Str(hr));
 
 	if (hr == DXGI_ERROR_INVALID_CALL && m_pFilter->m_bIsD3DFullscreen) {
