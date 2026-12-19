@@ -468,6 +468,8 @@ private:
 	//void UpdateStatsPostProc();
 	HRESULT DrawStats(ID3D11Texture2D* pRenderTarget);
 
+	bool m_bHooksInstalled = false;
+
 public:
 	// IMFVideoProcessor
 	STDMETHODIMP SetProcAmpValues(DWORD dwFlags, DXVA2_ProcAmpValues *pValues) override;

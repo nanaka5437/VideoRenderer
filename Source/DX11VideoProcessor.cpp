@@ -24,6 +24,7 @@
 #include <Mfidl.h>
 #include <optional>
 #include <limits>
+#include <mutex>
 #include "Helper.h"
 #include "Times.h"
 #include "resource.h"
@@ -38,9 +39,9 @@
 
 #include "../external/minhook/include/MinHook.h"
 
-bool g_bPresent = false;
-bool g_bCreateSwapChain = false;
-HWND g_hWnd = nullptr;
+std::atomic_bool g_bPresent = false;
+std::atomic_bool g_bCreateSwapChain = false;
+std::atomic<HWND> g_hWnd = nullptr;
 
 typedef BOOL(WINAPI* pSetWindowPos)(
 	_In_ HWND hWnd,
@@ -61,7 +62,7 @@ static BOOL WINAPI pNewSetWindowPosDX11(
 	_In_ int cy,
 	_In_ UINT uFlags)
 {
-	if (g_bPresent && g_hWnd == hWnd) {
+	if (g_bPresent.load(std::memory_order_relaxed) && g_hWnd.load(std::memory_order_relaxed) == hWnd) {
 		DLog(L"call SetWindowPos() function during Present()");
 		uFlags |= SWP_ASYNCWINDOWPOS;
 	}
@@ -79,7 +80,7 @@ static LONG WINAPI pNewSetWindowLongADX11(
 	_In_ int nIndex,
 	_In_ LONG dwNewLong)
 {
-	if (g_bCreateSwapChain && g_hWnd == hWnd) {
+	if (g_bCreateSwapChain.load(std::memory_order_relaxed) && g_hWnd.load(std::memory_order_relaxed) == hWnd) {
 		DLog(L"Blocking call SetWindowLongA() function during create fullscreen swap chain");
 		return 0L;
 	}
@@ -87,9 +88,48 @@ static LONG WINAPI pNewSetWindowLongADX11(
 }
 
 template <typename T>
-inline bool HookFunc(T** ppSystemFunction, PVOID pHookFunction)
+inline bool HookFunc(T pTargetFunction, T* ppOriginalFunction, PVOID pHookFunction)
 {
-	return MH_CreateHook(*ppSystemFunction, pHookFunction, reinterpret_cast<LPVOID*>(ppSystemFunction)) == MH_OK;
+	T orig = nullptr;
+	if (MH_CreateHook(reinterpret_cast<LPVOID>(pTargetFunction), pHookFunction, reinterpret_cast<LPVOID*>(&orig)) == MH_OK) {
+		*ppOriginalFunction = orig;
+		if (MH_EnableHook(reinterpret_cast<LPVOID>(pTargetFunction)) == MH_OK) {
+			return true;
+		}
+		MH_RemoveHook(reinterpret_cast<LPVOID>(pTargetFunction));
+		*ppOriginalFunction = nullptr;
+	}
+	return false;
+}
+
+static std::mutex g_dx11HookMutex;
+static int g_dx11HookRefCount = 0;
+
+static void AcquireDX11Hooks()
+{
+	std::lock_guard<std::mutex> lock(g_dx11HookMutex);
+	if (g_dx11HookRefCount++ == 0) {
+		auto ret = HookFunc(SetWindowPos, &pOrigSetWindowPosDX11, pNewSetWindowPosDX11);
+		DLogIf(!ret, L"CDX11VideoProcessor::CDX11VideoProcessor() : hook for SetWindowPos() fail");
+
+		ret = HookFunc(SetWindowLongA, &pOrigSetWindowLongADX11, pNewSetWindowLongADX11);
+		DLogIf(!ret, L"CDX11VideoProcessor::CDX11VideoProcessor() : hook for SetWindowLongA() fail");
+	}
+}
+
+static void ReleaseDX11Hooks()
+{
+	std::lock_guard<std::mutex> lock(g_dx11HookMutex);
+	if (g_dx11HookRefCount > 0 && --g_dx11HookRefCount == 0) {
+		if (pOrigSetWindowPosDX11) {
+			MH_RemoveHook(SetWindowPos);
+			pOrigSetWindowPosDX11 = nullptr;
+		}
+		if (pOrigSetWindowLongADX11) {
+			MH_RemoveHook(SetWindowLongA);
+			pOrigSetWindowLongADX11 = nullptr;
+		}
+	}
 }
 
 static const ScalingShaderResId s_Upscaling11ResIDs[UPSCALE_COUNT] = {
@@ -453,15 +493,8 @@ CDX11VideoProcessor::CDX11VideoProcessor(CMpcVideoRenderer* pFilter, const Setti
 	SetDefaultDXVA2ProcAmpRanges(m_DXVA2ProcAmpRanges);
 	SetDefaultDXVA2ProcAmpValues(m_DXVA2ProcAmpValues);
 
-	pOrigSetWindowPosDX11 = SetWindowPos;
-	auto ret = HookFunc(&pOrigSetWindowPosDX11, pNewSetWindowPosDX11);
-	DLogIf(!ret, L"CDX11VideoProcessor::CDX11VideoProcessor() : hook for SetWindowPos() fail");
-
-	pOrigSetWindowLongADX11 = SetWindowLongA;
-	ret = HookFunc(&pOrigSetWindowLongADX11, pNewSetWindowLongADX11);
-	DLogIf(!ret, L"CDX11VideoProcessor::CDX11VideoProcessor() : hook for SetWindowLongA() fail");
-
-	MH_EnableHook(MH_ALL_HOOKS);
+	AcquireDX11Hooks();
+	m_bHooksInstalled = true;
 
 	CComPtr<IDXGIAdapter> pDXGIAdapter;
 	for (UINT adapter = 0; m_pDXGIFactory1->EnumAdapters(adapter, &pDXGIAdapter) != DXGI_ERROR_NOT_FOUND; ++adapter) {
@@ -504,8 +537,10 @@ CDX11VideoProcessor::~CDX11VideoProcessor()
 
 	m_pDXGIFactory1.Release();
 
-	MH_RemoveHook(SetWindowPos);
-	MH_RemoveHook(SetWindowLongA);
+	if (m_bHooksInstalled) {
+		ReleaseDX11Hooks();
+		m_bHooksInstalled = false;
+	}
 }
 
 void CDX11VideoProcessor::FillDisplayParams()
