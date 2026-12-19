@@ -2308,6 +2308,14 @@ BOOL CDX11VideoProcessor::InitMediaType(const CMediaType* pmt)
 		if (SUCCEEDED(hr)) {
 			SetShaderConvertColorParams();
 			SetShaderLuminanceParams();
+			if (m_Dovi.bValid) {
+				if (m_Dovi.bHasMMR) {
+					SetShaderDoviCurves();
+				} else {
+					SetShaderDoviCurvesPoly();
+				}
+				SetDolbyVisionDynamicParams();
+			}
 		}
 	}
 
@@ -2372,9 +2380,14 @@ HRESULT CDX11VideoProcessor::InitializeD3D11VP(const FmtConvParams_t& params, co
 
 	if (m_hWnd && ((m_bVPUseRTXVideoHDR && !m_pDXGISwapChain4)
 			|| (!m_bVPUseRTXVideoHDR && m_pDXGISwapChain4 && !SourceIsHDR()))) {
-		InitSwapChain(false);
-		InitMediaType(pmt);
-		return S_OK;
+		hr = InitSwapChain(false);
+		if (FAILED(hr)
+				|| (m_bVPUseRTXVideoHDR && !m_pDXGISwapChain4)
+				|| (!m_bVPUseRTXVideoHDR && m_pDXGISwapChain4 && !SourceIsHDR())) {
+			m_bVPUseRTXVideoHDR = false;
+			return FAILED(hr) ? hr : E_FAIL;
+		}
+		return InitMediaType(pmt) ? S_OK : E_FAIL;
 	}
 
 	hr = m_TexSrcVideo.Create(m_pDevice, dxgiFormat, width, height, Tex2D_DynamicShaderWriteNoSRV);
