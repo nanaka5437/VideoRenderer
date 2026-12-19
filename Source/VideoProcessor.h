@@ -328,7 +328,7 @@ protected:
 	void UpdateStatsInputFmt();
 
 	CRefTime m_streamTime;
-	void SyncFrameToStreamTime(const REFERENCE_TIME frameStartTime);
+	void SyncFrameToStreamTime(const REFERENCE_TIME frameStartTime, const LONGLONG maxSleepMs = 41);
 
 public:
 	// IUnknown
