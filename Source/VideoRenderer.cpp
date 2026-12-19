@@ -53,6 +53,7 @@
 #define OPT_InterpolateAt50pct             L"InterpolateAt50pct"
 #define OPT_Dither                         L"Dither"
 #define OPT_DeintBlend                     L"DeinterlaceBlend"
+#define OPT_FrameInterpolation             L"FrameInterpolation"
 #define OPT_SwapEffect                     L"SwapEffect"
 #define OPT_ExclusiveFullscreen            L"ExclusiveFullscreen"
 #define OPT_VBlankBeforePresent            L"VBlankBeforePresent"
@@ -257,6 +258,9 @@ CMpcVideoRenderer::CMpcVideoRenderer(LPUNKNOWN pUnk, HRESULT* phr)
 		}
 		if (ERROR_SUCCESS == key.QueryDWORDValue(OPT_DeintBlend, dw)) {
 			m_Sets.bDeintBlend = !!dw;
+		}
+		if (ERROR_SUCCESS == key.QueryDWORDValue(OPT_FrameInterpolation, dw)) {
+			m_Sets.bFrameInterpolation = !!dw;
 		}
 		if (ERROR_SUCCESS == key.QueryDWORDValue(OPT_SwapEffect, dw)) {
 			m_Sets.iSwapEffect = discard<int>(dw, SWAPEFFECT_Flip, SWAPEFFECT_Discard, SWAPEFFECT_Flip);
@@ -681,6 +685,31 @@ HRESULT CMpcVideoRenderer::Receive(IMediaSample* pSample)
 	return NOERROR;
 }
 
+HRESULT CMpcVideoRenderer::ShouldDrawSampleNow(IMediaSample* pMediaSample, REFERENCE_TIME* ptrStart, REFERENCE_TIME* ptrEnd)
+{
+	HRESULT hr = __super::ShouldDrawSampleNow(pMediaSample, ptrStart, ptrEnd);
+
+	if (hr == S_FALSE && m_VideoProcessor->IsGeneratedPictureShown()) {
+		CRefTime rtClock;
+		if (SUCCEEDED(StreamTime(rtClock)) && *ptrStart - rtClock > UNITS / 10) {
+			Redraw(); // a longer still has to show the source picture
+		}
+	}
+
+	// The decision to drop a sample is based on its own time. The lead only makes the wait shorter.
+	const REFERENCE_TIME rtLead = m_VideoProcessor->GetSampleLead();
+	if (hr == S_FALSE && rtLead > 0) {
+		*ptrStart -= rtLead;
+
+		CRefTime rtClock;
+		if (SUCCEEDED(StreamTime(rtClock)) && rtClock >= *ptrStart) {
+			hr = S_OK;
+		}
+	}
+
+	return hr;
+}
+
 void CMpcVideoRenderer::UpdateDisplayInfo()
 {
 	const HMONITOR hMonPrimary = MonitorFromPoint(CPoint(0, 0), MONITOR_DEFAULTTOPRIMARY);
@@ -793,7 +822,14 @@ STDMETHODIMP CMpcVideoRenderer::Pause()
 
 	m_filterState = State_Paused;
 
-	return CBaseVideoRenderer2::Pause();
+	HRESULT hr = CBaseVideoRenderer2::Pause();
+
+	CAutoLock cRendererLock(&m_RendererLock);
+	if (m_VideoProcessor->IsGeneratedPictureShown()) {
+		Redraw(); // a still has to show the source picture
+	}
+
+	return hr;
 }
 
 STDMETHODIMP CMpcVideoRenderer::Stop()
@@ -1393,6 +1429,7 @@ STDMETHODIMP CMpcVideoRenderer::SaveSettings()
 		key.SetDWORDValue(OPT_InterpolateAt50pct,  m_Sets.bInterpolateAt50pct);
 		key.SetDWORDValue(OPT_Dither,              m_Sets.bUseDither);
 		key.SetDWORDValue(OPT_DeintBlend,          m_Sets.bDeintBlend);
+		key.SetDWORDValue(OPT_FrameInterpolation,  m_Sets.bFrameInterpolation);
 		key.SetDWORDValue(OPT_SwapEffect,          m_Sets.iSwapEffect);
 		key.SetDWORDValue(OPT_ExclusiveFullscreen, m_Sets.bExclusiveFS);
 		key.SetDWORDValue(OPT_VBlankBeforePresent, m_Sets.bVBlankBeforePresent);

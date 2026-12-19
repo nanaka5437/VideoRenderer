@@ -380,6 +380,24 @@ HRESULT CDX11VideoProcessor::TextureResizeShader(
 	return hr;
 }
 
+// CNN upscaling needs the converted picture in its original size.
+static bool AllowVPScaling(const Settings_t& config)
+{
+	return config.bVPScaling && !IsCnnUpscaler(config.iUpscaling);
+}
+
+// Frame interpolation needs the original size, too, but not every video can be interpolated. The scaling method changes after
+// a few samples at the start, and later only if it would be the other one for longer. Some streams mix interlaced and progressive samples.
+static constexpr int VPSCALING_START_DELAY = 3;
+static constexpr int VPSCALING_DELAY = 48;
+
+// With frame interpolation samples are requested this much earlier than their preparation takes, because the wait is not exact.
+// Longer preparations do not count, so that a single delay has no lasting effect.
+static constexpr REFERENCE_TIME SAMPLE_MARGIN   = 3 * UNITS / 1000;
+static constexpr REFERENCE_TIME MAX_PREPARATION = 20 * UNITS / 1000;
+// The film detection gets at least this time for its result, also if the sample comes late.
+static constexpr REFERENCE_TIME MIN_DETECTION   = 2 * UNITS / 1000;
+
 // CDX11VideoProcessor
 
 CDX11VideoProcessor::CDX11VideoProcessor(CMpcVideoRenderer* pFilter, const Settings_t& config, HRESULT& hr)
@@ -391,7 +409,10 @@ CDX11VideoProcessor::CDX11VideoProcessor(CMpcVideoRenderer* pFilter, const Setti
 	m_VPFormats            = config.VPFmts;
 	m_iVPDeinterlacing     = config.iVPDeinterlacing;
 	m_bDeintDouble         = config.bDeintDouble;
-	m_bVPScaling           = config.bVPScaling && !IsCnnUpscaler(config.iUpscaling);
+	m_bVPScalingAllowed    = AllowVPScaling(config);
+	m_bVPScaling           = m_bVPScalingAllowed && !config.bFrameInterpolation;
+	m_iVPScalingDelay      = VPSCALING_START_DELAY;
+	m_bFrameInterpolation  = config.bFrameInterpolation;
 	m_iVPSuperRes          = config.iVPSuperRes;
 	m_bVPRTXVideoHDR       = config.bVPRTXVideoHDR;
 	m_iChromaScaling       = config.iChromaScaling;
@@ -686,6 +707,12 @@ void CDX11VideoProcessor::ReleaseVP()
 	m_TexConvertOutput.Release();
 	m_cnn.Reset();
 	m_cnnActive = 0;
+	m_interpolator.Reset();
+	m_searchEffort = {};
+	m_fieldMatcher.Reset();
+	m_bFilmPicture = false;
+	m_rtPictureCost = 0;
+	m_rtPreparation = 0;
 	m_TexResize.Release();
 	m_TexsPostScale.Release();
 
@@ -753,6 +780,7 @@ void CDX11VideoProcessor::ReleaseDevice()
 	m_pVS_Simple.Release();
 	m_pPS_Simple.Release();
 	m_pPS_BitmapToFrame.Release();
+	m_pPS_PgsToSdr.Release();
 	m_pSamplerPoint.Release();
 	m_pSamplerLinear.Release();
 	m_pSamplerDither.Release();
@@ -1084,6 +1112,9 @@ HRESULT CDX11VideoProcessor::MeasureHdrPeak(const Tex2D_t& tex, const CRect& rec
 	float frameTime = m_rtAvgTimePerFrame > 0 ? static_cast<float>(m_rtAvgTimePerFrame) / 10000000.0f : 1.0f / 24.0f;
 	if (m_bDeintDouble && m_bInterlaced && m_D3D11VP.IsReady()) {
 		frameTime *= 0.5f; // two Render() calls per source frame
+	}
+	if (!m_strInterpolationBypass.load()) {
+		frameTime /= m_interpolationRatio;
 	}
 	frameTime = std::clamp(frameTime, 1.0f / 120.0f, 0.1f);
 
@@ -1782,7 +1813,7 @@ HRESULT CDX11VideoProcessor::InitSwapChain(bool bWindowChanged)
 		desc1.SampleDesc.Quality = 0;
 		desc1.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
 		if ((m_iSwapEffect == SWAPEFFECT_Flip && IsWindows8OrGreater()) || bHdrOutput) {
-			desc1.BufferCount = bHdrOutput ? 6 : 2;
+			desc1.BufferCount = bHdrOutput ? 6 : GetFlipBuffers();
 			desc1.Scaling = DXGI_SCALING_NONE;
 			desc1.SwapEffect = IsWindows10OrGreater() ? DXGI_SWAP_EFFECT_FLIP_DISCARD : DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
 		} else { // SWAPEFFECT_Discard or Windows 7
@@ -1811,7 +1842,7 @@ HRESULT CDX11VideoProcessor::InitSwapChain(bool bWindowChanged)
 		desc1.SampleDesc.Quality = 0;
 		desc1.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
 		if ((m_iSwapEffect == SWAPEFFECT_Flip && IsWindows8OrGreater()) || bHdrOutput) {
-			desc1.BufferCount = bHdrOutput ? 6 : 2;
+			desc1.BufferCount = bHdrOutput ? 6 : GetFlipBuffers();
 			desc1.Scaling = DXGI_SCALING_NONE;
 			desc1.SwapEffect = IsWindows10OrGreater() ? DXGI_SWAP_EFFECT_FLIP_DISCARD : DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
 		} else { // SWAPEFFECT_Discard or Windows 7
@@ -2296,6 +2327,16 @@ BOOL CDX11VideoProcessor::InitMediaType(const CMediaType* pmt)
 	return FALSE;
 }
 
+void CDX11VideoProcessor::UpdateSuperRes(const int cdepth)
+{
+	int superRes = SUPERRES_Disable;
+	if (m_bVPScaling && !(m_bACMEnabled && !m_bVPUseRTXVideoHDR && cdepth == 8 && m_InternalTexFmt != DXGI_FORMAT_B8G8R8A8_UNORM)) {
+		superRes = m_iVPSuperRes;
+	}
+
+	m_bVPUseSuperRes = (m_D3D11VP.SetSuperRes(superRes) == S_OK);
+}
+
 HRESULT CDX11VideoProcessor::InitializeD3D11VP(const FmtConvParams_t& params, const UINT width, const UINT height, const CMediaType* pmt)
 {
 	if (!m_D3D11VP.IsVideoDeviceOk()) {
@@ -2308,7 +2349,10 @@ HRESULT CDX11VideoProcessor::InitializeD3D11VP(const FmtConvParams_t& params, co
 
 	m_TexSrcVideo.Release();
 
-	const bool bHdrPassthrough = m_bHdrDisplayModeEnabled && (SourceIsHDR10orHLG() || (m_bVPUseRTXVideoHDR && params.CDepth == 8));
+	// Keep the VP in PQ/BT.2020 only when the output is HDR. The SDR correction shaders
+	// chosen in InitMediaType() expect the non-passthrough VP conversion.
+	const bool bHdrPassthrough = m_bHdrPassthroughSupport && (m_bHdrPassthrough || m_bHdrLocalToneMapping)
+		&& (SourceIsHDR10orHLG() || (m_bVPUseRTXVideoHDR && params.CDepth == 8));
 	m_D3D11OutputFmt = m_InternalTexFmt;
 	const int deinterlacing = m_bInterlaced ? m_iVPDeinterlacing : DEINT_Disable;
 	HRESULT hr = m_D3D11VP.InitVideoProcessor(dxgiFormat, width, height, m_srcExFmt, deinterlacing, bHdrPassthrough, m_D3D11OutputFmt);
@@ -2326,12 +2370,7 @@ HRESULT CDX11VideoProcessor::InitializeD3D11VP(const FmtConvParams_t& params, co
 	auto rtxHDR = m_bVPRTXVideoHDR && m_bHdrPassthroughSupport && (m_bHdrPassthrough || m_bHdrLocalToneMapping) && m_iTexFormat != TEXFMT_8INT && !SourceIsHDR();
 	m_bVPUseRTXVideoHDR = (m_D3D11VP.SetRTXVideoHDR(rtxHDR) == S_OK);
 
-	int superRes = SUPERRES_Disable;
-	if (m_bVPScaling && !(m_bACMEnabled && !m_bVPUseRTXVideoHDR && params.CDepth == 8 && m_InternalTexFmt != DXGI_FORMAT_B8G8R8A8_UNORM)) {
-		superRes = m_iVPSuperRes;
-	}
-
-	m_bVPUseSuperRes = (m_D3D11VP.SetSuperRes(superRes) == S_OK);
+	UpdateSuperRes(params.CDepth);
 
 	if (m_hWnd && ((m_bVPUseRTXVideoHDR && !m_pDXGISwapChain4)
 			|| (!m_bVPUseRTXVideoHDR && m_pDXGISwapChain4 && !SourceIsHDR()))) {
@@ -2491,14 +2530,65 @@ HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 	const REFERENCE_TIME rtFrameDur = m_pFilter->m_FrameStats.GetAverageFrameDuration();
 	rtEnd = rtStart + rtFrameDur;
 
-	m_rtStart = rtStart;
+	const REFERENCE_TIME rtPrevious = std::exchange(m_rtStart, rtStart);
 	CRefTime rtClock(rtStart);
 
+	const uint64_t tickArrival = GetPreciseTick();
 	HRESULT hr = CopySample(pSample);
 	if (FAILED(hr)) {
 		m_RenderStats.failed++;
 		return hr;
 	}
+
+	m_pulldownTimes.Add(rtStart);
+	const REFERENCE_TIME rtFieldDur = m_pulldownTimes.FieldDuration() ? m_pulldownTimes.FieldDuration() : rtFrameDur / 2;
+	const bool bFilm = DetectFilm(pSample, rtStart, rtFrameDur, rtFieldDur);
+	const bool bWhole = m_fieldMatcher.WholeFrames();
+	const REFERENCE_TIME rtPreparation = (GetPreciseTick() - tickArrival) * UNITS / GetPreciseTicksPerSecondI();
+	// Whole pictures take less time than film in interlaced frames, which may follow at any time.
+	m_rtPreparation = std::max(std::min(rtPreparation, MAX_PREPARATION), m_rtPreparation - (bWhole ? 0 : m_rtPreparation / 32));
+
+	const bool bPulldown = !bFilm && m_SampleFormat == D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE && m_pulldownTimes.Found();
+	REFERENCE_TIME rtPictureDur = rtFrameDur;
+	if (bFilm) {
+		rtPictureDur = std::llround(rtFieldDur * m_fieldMatcher.Cadence().Fields());
+	}
+	else if (bPulldown || (bWhole && m_pulldownTimes.Duration())) {
+		rtPictureDur = m_pulldownTimes.Duration();
+	}
+	m_filmRate = (bFilm || bPulldown) && rtPictureDur > 0 ? (float)UNITS / rtPictureDur : 0.0f;
+	const wchar_t* interpolationBypass = GetInterpolationBypass(rtPictureDur, bFilm);
+	if (m_bFrameInterpolation && m_bVPScalingAllowed) {
+		const bool bVPScaling = interpolationBypass != nullptr;
+		if (bVPScaling == m_bVPScaling) {
+			m_iVPScalingDelay = VPSCALING_DELAY;
+		}
+		else if (--m_iVPScalingDelay <= 0) {
+			m_iVPScalingDelay = VPSCALING_DELAY;
+			m_bVPScaling = bVPScaling;
+			UpdateSuperRes(m_srcParams.CDepth);
+			UpdateTexures();
+		}
+		if (m_bVPScaling && !interpolationBypass) {
+			interpolationBypass = L"waiting";
+		}
+	}
+	m_strInterpolationBypass = interpolationBypass;
+	if (!interpolationBypass && bFilm) {
+		m_rtStart = rtPrevious; // this sample may complete no picture
+		return RenderFilm(rtStart, rtFieldDur, rtPictureDur);
+	}
+	m_bFilmPicture = false;
+	if (!interpolationBypass) {
+		if (bPulldown) {
+			m_rtStart += m_pulldownTimes.Delay();
+		}
+		hr = RenderInterpolated(m_rtStart, rtPictureDur);
+		m_rtSampleLead = GetPictureLead(rtPictureDur) + SAMPLE_MARGIN + m_rtPreparation - (bPulldown ? m_pulldownTimes.NextDelay() : 0);
+		return hr;
+	}
+	m_rtSampleLead = 0;
+	m_interpolator.Forget();
 
 	// always Render(1) a frame after CopySample()
 	hr = Render(1, rtStart);
@@ -2537,6 +2627,218 @@ HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 #endif
 		m_Syncs.Add(so);
 	}
+
+	return hr;
+}
+
+// Returns nullptr if the current sample can be interpolated, otherwise the reason for the statistics.
+const wchar_t* CDX11VideoProcessor::GetInterpolationBypass(const REFERENCE_TIME rtPictureDur, const bool bFilm)
+{
+	if (!m_bFrameInterpolation) {
+		return L"disabled";
+	}
+	if (m_pDevice->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) {
+		return L"feature level";
+	}
+	if (!m_D3D11VP.IsReady() && !m_PSConvColorData.bEnable) {
+		return L"source format"; // the source is used without conversion
+	}
+	if (m_pPSHDR10ToneMapping && m_DoviExtensionMetadata.L1.present) {
+		return L"Dolby Vision tone mapping"; // each picture would need its own metadata
+	}
+	if (m_SampleFormat != D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE && !bFilm) {
+		return L"interlaced";
+	}
+	if (rtPictureDur <= 0 || rtPictureDur > UNITS / 20) { // SyncFrameToStreamTime() does not wait longer than 41 ms
+		return L"frame rate";
+	}
+	const auto& refreshRate = m_pFilter->m_DisplayConfig.refreshRate;
+	if (!refreshRate.Denominator
+			|| !m_interpolationSchedule.SetRates((double)refreshRate.Numerator / refreshRate.Denominator, (double)UNITS / rtPictureDur)) {
+		return L"refresh rate";
+	}
+	m_interpolationRatio = (float)m_interpolationSchedule.Num() / m_interpolationSchedule.Den();
+	if (m_interpolator.Failed()) {
+		return L"error";
+	}
+	return nullptr;
+}
+
+// Looks for film in interlaced video. Returns true if this sample belongs to one.
+bool CDX11VideoProcessor::DetectFilm(IMediaSample* pSample, const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur, const REFERENCE_TIME rtFieldDur)
+{
+	if (!m_bFrameInterpolation || !m_bInterlaced || !m_D3D11VP.IsReady() || rtFrameDur <= 0) {
+		m_bFilmPicture = false;
+		m_fieldMatcher.Reset();
+		return false;
+	}
+
+	CComPtr<ID3D11Texture2D> pTexture = m_TexSrcVideo.pTexture;
+	UINT ArraySlice = 0;
+	if (CComQIPtr<IMediaSampleD3D11> pMSD3D11 = pSample) {
+		pTexture.Release();
+		if (FAILED(pMSD3D11->GetD3D11Texture(0, &pTexture, &ArraySlice))) {
+			return false;
+		}
+	}
+	HRESULT hr = m_fieldMatcher.Add(m_pDevice, m_pDeviceContext, pTexture, ArraySlice, m_srcWidth, m_srcHeight, m_SampleFormat,
+		rtStart, rtFrameDur, m_pulldownTimes);
+	const auto& cadence = m_fieldMatcher.Cadence();
+
+	if (SUCCEEDED(hr) && m_fieldMatcher.IsResultNeeded()) {
+		uint64_t tickEnd = UINT64_MAX;
+		if (m_pFilter->m_filterState == State_Running) {
+			// A slow GPU must not delay the first picture. It is better to find the end of film one picture too late.
+			const REFERENCE_TIME rtDue = rtStart + std::llround(rtFieldDur * cadence.Start()) - GetPictureLead(std::llround(rtFieldDur * cadence.Fields()));
+			CRefTime rtClock(rtDue);
+			m_pFilter->StreamTime(rtClock);
+			tickEnd = GetPreciseTick() + std::max(rtDue - rtClock, MIN_DETECTION) * GetPreciseTicksPerSecondI() / UNITS;
+		}
+		hr = m_fieldMatcher.Wait(m_pDeviceContext, tickEnd);
+	}
+
+	// each step has to show something new, but not every sample completes a picture
+	return SUCCEEDED(hr) && cadence.Locked() && !m_fieldMatcher.WholeFrames() && !m_pFilter->m_Stepping;
+}
+
+// Shows the film picture that this sample completes, if any, and the interpolated ones before it.
+HRESULT CDX11VideoProcessor::RenderFilm(const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFieldDur, const REFERENCE_TIME rtPictureDur)
+{
+	const auto& cadence = m_fieldMatcher.Cadence();
+	auto FieldTime = [&](const float field) {
+		return rtStart + std::llround(rtFieldDur * field);
+	};
+
+	HRESULT hr = S_OK;
+	if (cadence.Picture()) {
+		// Fields that do not match are not woven, the first one is deinterlaced as usual.
+		m_bFilmPicture = cadence.IsClean() && SUCCEEDED(m_fieldMatcher.Weave(m_pDeviceContext));
+		m_rtStart = FieldTime(cadence.Start());
+		hr = RenderInterpolated(m_rtStart, rtPictureDur);
+	}
+
+	// The sample that completes the next picture is needed before the first interpolated one. If it is not the next
+	// sample, the next one is needed even earlier.
+	auto SampleLead = [&](const int fields) {
+		const auto next = cadence.Next(fields);
+		const REFERENCE_TIME rtNeeded = FieldTime(next.start) - GetPictureLead(rtPictureDur) - (SAMPLE_MARGIN + m_rtPreparation) * next.frames;
+		return rtStart + rtFieldDur * fields - rtNeeded;
+	};
+	REFERENCE_TIME rtLead = std::max(0LL, SampleLead(2));
+	if (cadence.MayRepeat() && m_SampleFormat == D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE) {
+		rtLead = std::max(rtLead, SampleLead(3)); // the time of the next sample is not known yet
+	}
+	m_rtSampleLead = rtLead;
+
+	return hr;
+}
+
+// Returns whether m_TexConvertOutput has PQ transfer function. Otherwise it has a gamma curve or HLG, which is similar to one.
+bool CDX11VideoProcessor::IsConvertOutputPQ()
+{
+	if (m_D3D11VP.IsReady()) {
+		return m_bVPUseRTXVideoHDR || m_srcExFmt.VideoTransferFunction == MFVideoTransFunc_2084;
+	}
+	// see UpdateConvertColorShader()
+	const bool bHdrOutput = m_bHdrPassthroughSupport && (m_bHdrPassthrough || m_bHdrLocalToneMapping);
+	if (!SourceIsHDR() || (m_bConvertToSdr && !bHdrOutput)) {
+		return false;
+	}
+	return bHdrOutput || m_Dovi.bValid || m_srcExFmt.VideoTransferFunction == MFVideoTransFunc_2084;
+}
+
+HRESULT CDX11VideoProcessor::RenderInterpolated(const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur)
+{
+	const bool bRunning = m_pFilter->m_filterState == State_Running;
+	CRefTime rtClock(rtStart);
+	if (bRunning) {
+		m_pFilter->StreamTime(rtClock);
+	}
+
+	const REFERENCE_TIME rtEarly = GetEarliness(); // Render() draws this much before the given time
+	auto& schedule = m_interpolationSchedule;
+	const int num = schedule.Num();
+	const int den = schedule.Den();
+	auto PictureTime = [&](const int position) {
+		return rtStart - rtFrameDur * (num - position) / num;
+	};
+
+	double gpuTime;
+	while (m_interpolator.ReadTime(m_pDeviceContext, gpuTime)) {
+		m_searchEffort.Add(gpuTime * (UNITS / 1000) * num / (rtFrameDur * den));
+	}
+	m_interpolator.SetLight(m_searchEffort.Light());
+	m_bInterpolationLight = m_searchEffort.Light();
+
+	bool bInterpolate = false;
+	const REFERENCE_TIME rtInterval = rtStart - m_interpolator.LatestTime();
+	if (m_interpolator.HasPicture() && rtInterval == 0) {
+		// the sample shown during the pause is delivered again when the playback starts
+		m_bInterpolationStore = false;
+	}
+	else {
+		m_bInterpolationStore = true;
+		if (!m_interpolator.HasPicture() || rtInterval < rtFrameDur / 2 || rtInterval > rtFrameDur * 3 / 2) {
+			m_interpolator.Forget(); // the previous picture is not the neighbor of this one
+		}
+		else if (bRunning && !m_pFilter->m_Stepping) {
+			// Show only the source picture if drawing all pictures would delay one of them noticeably. Also if the sample
+			// came too late for the first one, because then the decoder needs the time and the delay would add up.
+			bInterpolate = true;
+			REFERENCE_TIME rtReady = rtClock;
+			REFERENCE_TIME rtTolerance = rtFrameDur * den / num / 2;
+			for (int position = schedule.Next(); position <= num; position += den) {
+				const REFERENCE_TIME rtDue = PictureTime(position) - rtEarly;
+				if (rtReady > rtDue + rtTolerance) {
+					bInterpolate = false;
+				}
+				rtReady = std::max(rtReady + m_rtPictureCost, rtDue);
+				rtTolerance = rtFrameDur * den / num / 4;
+			}
+			if (!bInterpolate) {
+				m_interpolationSkips += (num - 1 - schedule.Next()) / den + 1; // without the source picture
+				m_searchEffort.Lost();
+			}
+		}
+	}
+
+	auto RenderPicture = [&](const REFERENCE_TIME rtPicture) {
+		const REFERENCE_TIME rtBegin = rtClock;
+		HRESULT hr = Render(1, rtPicture);
+		m_pFilter->m_DrawStats.Add(GetPreciseTick());
+		if (bRunning) {
+			m_pFilter->StreamTime(rtClock);
+
+			const REFERENCE_TIME rtPaint = m_RenderStats.paintticks * UNITS / GetPreciseTicksPerSecondI();
+			const REFERENCE_TIME rtCost = rtPaint + rtClock - std::max(rtBegin + rtPaint, rtPicture - rtEarly);
+			m_rtPictureCost += (std::clamp(rtCost, 0LL, UNITS / 10) - m_rtPictureCost) / 4;
+		}
+
+		m_RenderStats.syncoffset = rtClock - rtPicture;
+
+		const int so = (int)std::clamp(m_RenderStats.syncoffset, -UNITS, UNITS);
+#if SYNC_OFFSET_EX
+		m_SyncDevs.Add(so - m_Syncs.Last());
+#endif
+		m_Syncs.Add(so);
+		return hr;
+	};
+
+	HRESULT hr = S_OK;
+	if (bInterpolate) {
+		for (int position = schedule.Next(); position <= num; position += den) {
+			m_interpolationPosition = position < num ? (float)position / num : 0;
+			hr = RenderPicture(PictureTime(position));
+			m_bInterpolationReuse = SUCCEEDED(hr);
+		}
+		schedule.Advance();
+	} else {
+		hr = RenderPicture(rtStart);
+		schedule.Restart();
+	}
+	m_bInterpolationStore = false; // if nothing was drawn
+	m_bInterpolationReuse = false;
+	m_interpolationPosition = 0;
 
 	return hr;
 }
@@ -2953,6 +3255,16 @@ HRESULT CDX11VideoProcessor::CopySample(IMediaSample* pSample)
 	return hr;
 }
 
+void CDX11VideoProcessor::ClearRenderTarget(ID3D11Texture2D* pRenderTarget)
+{
+	CComPtr<ID3D11RenderTargetView> pRenderTargetView;
+	if (!m_windowRect.IsRectEmpty() && S_OK == m_pDevice->CreateRenderTargetView(pRenderTarget, nullptr, &pRenderTargetView)) {
+		// fill the BackBuffer with black
+		const FLOAT ClearColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+		m_pDeviceContext->ClearRenderTargetView(pRenderTargetView, ClearColor);
+	}
+}
+
 HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTime)
 {
 	CheckPointer(m_TexSrcVideo.pTexture, E_FAIL);
@@ -2971,14 +3283,11 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 
 	uint64_t tick1 = GetPreciseTick();
 
-	if (!m_windowRect.IsRectEmpty()) {
-		// fill the BackBuffer with black
-		ID3D11RenderTargetView* pRenderTargetView;
-		if (S_OK == m_pDevice->CreateRenderTargetView(pBackBuffer, nullptr, &pRenderTargetView)) {
-			const FLOAT ClearColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-			m_pDeviceContext->ClearRenderTargetView(pRenderTargetView, ClearColor);
-			pRenderTargetView->Release();
-		}
+	// The first command that uses the back buffer makes the GPU wait until the display has released it. So the picture is interpolated
+	// before that.
+	m_bInterpolationClear = !m_strInterpolationBypass.load() && !m_renderRect.IsRectEmpty();
+	if (!m_bInterpolationClear) {
+		ClearRenderTarget(pBackBuffer);
 	}
 
 	if (m_pDXGISwapChain4) {
@@ -3084,6 +3393,7 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 	}
 
 	if (!m_renderRect.IsRectEmpty()) {
+		m_bGeneratedPictureShown = m_interpolationPosition > 0;
 		hr = Process(pBackBuffer, m_srcRect, m_videoRect, m_FieldDrawn == 2);
 	}
 
@@ -3146,12 +3456,16 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 	uint64_t tick3 = GetPreciseTick();
 	m_RenderStats.paintticks = tick3 - tick1;
 
+	if (!m_strInterpolationBypass.load()) {
+		// The driver may keep the commands until Present(). But a slow GPU needs the time until then.
+		m_pDeviceContext->Flush();
+	}
 	if (m_bVBlankBeforePresent && m_pDXGIOutput) {
 		hr = m_pDXGIOutput->WaitForVBlank();
 		DLogIf(FAILED(hr), L"WaitForVBlank failed with error {}", HR2Str(hr));
 	}
 
-	if (m_bAdjustPresentTime) {
+	if (m_bAdjustPresentTime || !m_strInterpolationBypass.load()) {
 		SyncFrameToStreamTime(frameStartTime);
 	}
 
@@ -3362,37 +3676,7 @@ HRESULT CDX11VideoProcessor::UpdateConvertColorShader()
 
 void CDX11VideoProcessor::UpdateBitmapShader()
 {
-	if (m_bPGSSubtitles && SourceIsHDR10()) {
-		if (m_bHdrDisplayModeEnabled) {
-			float SDR_peak_lum;
-			switch (m_iHdrOsdBrightness) {
-				default:
-					SDR_peak_lum = 100;
-					break;
-				case 1:
-					SDR_peak_lum = 50;
-					break;
-				case 2:
-					SDR_peak_lum = 30;
-					break;
-			}
-
-			m_pPS_BitmapToFrame = m_pPS_Simple;
-			m_dwStatsTextColor = TransferPQ(D3DCOLOR_XRGB(255, 255, 255), SDR_peak_lum);
-		} else {
-			if (m_bConvertToSdr) {
-				m_pPS_BitmapToFrame.Release();
-				EXECUTE_ASSERT(S_OK == CreatePShaderFromResource(&m_pPS_BitmapToFrame, IDF_PS_11_CONVERT_PQ_TO_SDR));
-			} else {
-				m_pPS_BitmapToFrame = m_pPS_Simple;
-			}
-			m_dwStatsTextColor = D3DCOLOR_XRGB(255, 255, 255);
-		}
-
-		return;
-	}
-
-	if (m_bHdrDisplayModeEnabled
+	if (m_bHdrPassthroughSupport && (m_bHdrPassthrough || m_bHdrLocalToneMapping)
 			&& (SourceIsHDR() || m_bVPUseRTXVideoHDR)) {
 		UINT resid;
 		float SDR_peak_lum;
@@ -3424,7 +3708,11 @@ HRESULT CDX11VideoProcessor::D3D11VPPass(ID3D11Texture2D* pRenderTarget, const C
 {
 	HRESULT hr = m_D3D11VP.SetRectangles(srcRect, dstRect);
 
-	hr = m_D3D11VP.Process(pRenderTarget, m_SampleFormat, second);
+	if (m_bFilmPicture) {
+		hr = m_D3D11VP.Process(pRenderTarget, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, false, m_fieldMatcher.Picture());
+	} else {
+		hr = m_D3D11VP.Process(pRenderTarget, m_SampleFormat, second);
+	}
 	if (FAILED(hr)) {
 		DLog(L"CDX11VideoProcessor::ProcessD3D11() : m_D3D11VP.Process() failed with error {}", HR2Str(hr));
 	}
@@ -3640,6 +3928,25 @@ void CDX11VideoProcessor::DrawSubtitles(ID3D11Texture2D* pRenderTarget)
 {
 	HRESULT hr = S_OK;
 
+	// PGS on HDR10 is already PQ. Keep the mixer bitmap on its own SDR path.
+	auto SetSubtitleShader = [this] {
+		ID3D11PixelShader* shader = m_pPS_BitmapToFrame;
+		if (m_bPGSSubtitles && SourceIsHDR10()) {
+			shader = m_pPS_Simple;
+			const bool hdrOutput = m_bHdrPassthroughSupport && (m_bHdrPassthrough || m_bHdrLocalToneMapping);
+			if (!hdrOutput && m_bConvertToSdr && m_pCorrectionConstants) {
+				if (!m_pPS_PgsToSdr) {
+					EXECUTE_ASSERT(S_OK == CreatePShaderFromResource(&m_pPS_PgsToSdr, IDF_PS_11_CONVERT_PQ_TO_SDR));
+				}
+				if (m_pPS_PgsToSdr) {
+					shader = m_pPS_PgsToSdr;
+					m_pDeviceContext->PSSetConstantBuffers(0, 1, &m_pCorrectionConstants.p);
+				}
+			}
+		}
+		m_pDeviceContext->PSSetShader(shader, nullptr, 0);
+	};
+
 	CComPtr<ISubPic> pSubPic = m_pFilter->GetSubPic(m_rtStart);
 	if (pSubPic) {
 		RECT rcSource, rcDest;
@@ -3652,10 +3959,7 @@ void CDX11VideoProcessor::DrawSubtitles(ID3D11Texture2D* pRenderTarget)
 				m_pDeviceContext->OMSetRenderTargets(1, &pRenderTargetView, nullptr);
 				m_pDeviceContext->IASetInputLayout(m_pVSimpleInputLayout);
 				m_pDeviceContext->VSSetShader(m_pVS_Simple, nullptr, 0);
-				m_pDeviceContext->PSSetShader(m_pPS_BitmapToFrame, nullptr, 0);
-				if (m_bPGSSubtitles && SourceIsHDR10() && m_bConvertToSdr && m_pCorrectionConstants) {
-					m_pDeviceContext->PSSetConstantBuffers(0, 1, &m_pCorrectionConstants.p);
-				}
+				SetSubtitleShader();
 
 				// call the function for drawing subtitles
 				hr = pSubPic->AlphaBlt(&rcSource, &rcDest, nullptr);
@@ -3678,10 +3982,7 @@ void CDX11VideoProcessor::DrawSubtitles(ID3D11Texture2D* pRenderTarget)
 			m_pDeviceContext->OMSetRenderTargets(1, &pRenderTargetView, nullptr);
 			m_pDeviceContext->IASetInputLayout(m_pVSimpleInputLayout);
 			m_pDeviceContext->VSSetShader(m_pVS_Simple, nullptr, 0);
-			m_pDeviceContext->PSSetShader(m_pPS_BitmapToFrame, nullptr, 0);
-			if (m_bPGSSubtitles && SourceIsHDR10() && m_bConvertToSdr && m_pCorrectionConstants) {
-				m_pDeviceContext->PSSetConstantBuffers(0, 1, &m_pCorrectionConstants.p);
-			}
+			SetSubtitleShader();
 
 			// call the function for drawing subtitles
 			hr = m_pFilter->m_pSub11CallBack->Render11(rtStart, 0, m_rtAvgTimePerFrame, rDstVid, rDstVid, rSrcPri,
@@ -3697,6 +3998,10 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 	HRESULT hr = S_OK;
 	m_bDitherUsed = false;
 	m_cnnActive = 0;
+	const bool interpolationStore = std::exchange(m_bInterpolationStore, false);
+	const bool interpolationReuse = std::exchange(m_bInterpolationReuse, false);
+	const bool interpolationClear = std::exchange(m_bInterpolationClear, false);
+	const float interpolationPosition = std::exchange(m_interpolationPosition, 0.0f);
 	int rotation = m_iRotation;
 
 	CRect rSrc = srcRect;
@@ -3710,8 +4015,11 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 				(m_TexConvertOutput.desc.Width != dstRect.Width() || m_TexConvertOutput.desc.Height != dstRect.Height() || m_bFlip
 				|| dstRect.right > m_windowRect.right || dstRect.bottom > m_windowRect.bottom)
 				|| (m_bHdrPassthroughSupport && (m_bHdrPassthrough || m_bHdrLocalToneMapping)); // At least on Nvidia we can sometimes get the "D3D11: Removing Device" error here when HDR Passthrough.
-			if (!bNeedShaderTransform && !numSteps) {
+			if (!bNeedShaderTransform && !numSteps && m_strInterpolationBypass.load()) { // all pictures have to take the same path
 				m_bVPScalingUseShaders = false;
+				if (interpolationClear) {
+					ClearRenderTarget(pRenderTarget);
+				}
 				hr = D3D11VPPass(pRenderTarget, rSrc, dstRect, second);
 
 				return hr;
@@ -3719,18 +4027,37 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 		}
 
 		CRect rect(0, 0, m_TexConvertOutput.desc.Width, m_TexConvertOutput.desc.Height);
-		hr = D3D11VPPass(m_TexConvertOutput.pTexture, rSrc, rect, second);
+		if (!interpolationReuse) {
+			hr = D3D11VPPass(m_TexConvertOutput.pTexture, rSrc, rect, second);
+		}
 		pInputTexture = &m_TexConvertOutput;
 		rSrc = rect;
 		rotation = 0;
 	}
 	else if (m_PSConvColorData.bEnable) {
-		ConvertColorPass(m_TexConvertOutput.pTexture);
+		if (!interpolationReuse) {
+			ConvertColorPass(m_TexConvertOutput.pTexture);
+		}
 		pInputTexture = &m_TexConvertOutput;
 		rSrc.SetRect(0, 0, m_TexConvertOutput.desc.Width, m_TexConvertOutput.desc.Height);
 	}
 	else {
 		pInputTexture = &m_TexSrcVideo;
+	}
+
+	if (pInputTexture == &m_TexConvertOutput) {
+		if (interpolationStore) {
+			m_interpolator.Store(m_pDevice, m_pDeviceContext, m_TexConvertOutput, m_rtStart, IsConvertOutputPQ());
+		}
+		Tex2D_t* pInterpolated = nullptr;
+		if (interpolationPosition > 0
+				&& SUCCEEDED(m_interpolator.Interpolate(m_pDeviceContext, interpolationPosition, &pInterpolated))) {
+			pInputTexture = pInterpolated;
+			m_interpolatedFrames++;
+		}
+	}
+	if (interpolationClear) {
+		ClearRenderTarget(pRenderTarget);
 	}
 
 	if (numSteps) {
@@ -3965,7 +4292,16 @@ HRESULT CDX11VideoProcessor::GetCurentImage(long *pDIBImage)
 		if (m_D3D11VP.IsReady()) {
 			m_pPSCorrection.Release();
 
-			auto resId = (m_srcExFmt.VideoTransferFunction == MFVideoTransFunc_2084 || m_bVPUseRTXVideoHDR) ? IDF_PS_11_CONVERT_PQ_TO_SDR : IDF_PS_11_FIXCONVERT_HLG_TO_SDR;
+			// The VP was set up for PQ/BT.2020 passthrough. If the GPU accepted it, the frame was decoded
+			// with the BT.2020 matrix, so use the plain conversions; otherwise the VP fell back to BT.709.
+			UINT resId;
+			if (m_bVPUseRTXVideoHDR) {
+				resId = IDF_PS_11_CONVERT_PQ_TO_SDR;
+			} else if (m_srcExFmt.VideoTransferFunction == MFVideoTransFunc_2084) {
+				resId = m_D3D11VP.IsPqSupported() ? IDF_PS_11_CONVERT_PQ_TO_SDR : IDF_PS_11_FIXCONVERT_PQ_TO_SDR;
+			} else {
+				resId = m_D3D11VP.IsPqSupported() ? IDF_PS_11_CONVERT_HLG_TO_SDR : IDF_PS_11_FIXCONVERT_HLG_TO_SDR;
+			}
 			EXECUTE_ASSERT(S_OK == CreatePShaderFromResource(&m_pPSCorrection, resId));
 			SetShaderLuminanceParams();
 		} else {
@@ -4042,6 +4378,15 @@ HRESULT CDX11VideoProcessor::GetDisplayedImage(BYTE **ppDib, unsigned* pSize)
 {
 	if (!m_pDXGISwapChain1 || !m_pDevice || !m_pDeviceContext) {
 		return E_ABORT;
+	}
+
+	// Only the next buffer can be read, and it has the oldest picture. If there are more than two of them, show the current picture
+	// again until it is the same one as with two. During playback a new picture follows anyway.
+	DXGI_SWAP_CHAIN_DESC1 desc1;
+	if (m_pFilter->m_filterState != State_Running && S_OK == m_pDXGISwapChain1->GetDesc1(&desc1)) {
+		for (UINT i = 2; i < desc1.BufferCount; i++) {
+			m_pFilter->Redraw();
+		}
 	}
 
 	CComPtr<ID3D11Texture2D> pBackBuffer;
@@ -4121,6 +4466,17 @@ HRESULT CDX11VideoProcessor::GetVPInfo(std::wstring& str)
 	str += std::format(L"\nCNN passes: {} ({})", m_cnnFrames.load(),
 		active ? s_Upscaling11ResIDs[active].description : L"inactive");
 	str += std::format(L"\nSecond field drops: {}", m_RenderStats.dropped2);
+	if (m_bFrameInterpolation) {
+		const wchar_t* bypass = m_strInterpolationBypass.load();
+		str += std::format(L"\nFrame interpolation: {}, frames: {}, skipped: {}",
+			bypass ? std::format(L"off ({})", bypass) : std::format(L"on ({:.4g}x)", m_interpolationRatio.load()), m_interpolatedFrames.load(), m_interpolationSkips.load());
+		if (const float filmRate = m_filmRate) {
+			str += std::format(L", film: {:.0f}p", filmRate);
+		}
+		if (!bypass && m_bInterpolationLight) {
+			str += L", light search";
+		}
+	}
 	str += std::format(L"\nGraphics adapter: {}", m_strAdapterDescription);
 	str.append(L"\nVideoProcessor  : ");
 	if (m_D3D11VP.IsReady()) {
@@ -4290,7 +4646,24 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 		}
 	}
 
-	const bool vpScaling = config.bVPScaling && !IsCnnUpscaler(config.iUpscaling);
+	if (config.bFrameInterpolation != m_bFrameInterpolation) {
+		const UINT oldBuffers = GetFlipBuffers();
+		m_bFrameInterpolation = config.bFrameInterpolation;
+		DXGI_SWAP_CHAIN_DESC1 desc1;
+		if (m_pDXGISwapChain1 && S_OK == m_pDXGISwapChain1->GetDesc1(&desc1) && desc1.BufferCount == oldBuffers) {
+			const HRESULT hr = m_pDXGISwapChain1->ResizeBuffers(GetFlipBuffers(), desc1.Width, desc1.Height, DXGI_FORMAT_UNKNOWN, desc1.Flags);
+			DLogIf(FAILED(hr), L"CDX11VideoProcessor::Configure() : ResizeBuffers() failed with error {}", HR2Str(hr));
+		}
+		m_strInterpolationBypass = L"waiting";
+		m_rtSampleLead = 0;
+		m_interpolator.Reset();
+		m_searchEffort = {};
+		m_iVPScalingDelay = VPSCALING_START_DELAY;
+	}
+
+	// With frame interpolation ProcessSample() switches it on if nothing can be interpolated.
+	m_bVPScalingAllowed = AllowVPScaling(config);
+	const bool vpScaling = m_bVPScalingAllowed && (m_bVPScaling || !m_bFrameInterpolation);
 	if (vpScaling != m_bVPScaling) {
 		m_bVPScaling = vpScaling;
 		changeTextures = true;
@@ -4537,6 +4910,9 @@ void CDX11VideoProcessor::Flush()
 	}
 
 	m_rtStart = 0;
+	m_interpolator.Forget();
+	m_fieldMatcher.Forget();
+	m_bGeneratedPictureShown = false;
 
 	m_DoviExtensionMetadata = {};
 	m_lastDoViDynamicConstantsBuffer = {};
@@ -4852,6 +5228,16 @@ HRESULT CDX11VideoProcessor::DrawStats(ID3D11Texture2D* pRenderTarget)
 		frametype,
 		m_pFilter->m_DrawStats.GetAverageFps()
 	);
+	if (m_bFrameInterpolation) {
+		const wchar_t* bypass = m_strInterpolationBypass.load();
+		str += bypass ? std::format(L", MEMC off ({})", bypass) : std::format(L", MEMC {:.4g}x, skipped: {}", m_interpolationRatio.load(), m_interpolationSkips.load());
+		if (const float filmRate = m_filmRate) {
+			str += std::format(L", film {:.0f}p", filmRate);
+		}
+		if (!bypass && m_bInterpolationLight) {
+			str += L", light search";
+		}
+	}
 
 	str.append(m_strStatsInputFmt);
 	if (m_Dovi.bValid && m_Dovi.bHasMMR) {
@@ -5116,14 +5502,5 @@ void CDX11VideoProcessor::SwitchFullScreen(bool set)
 	if (HandleHDRToggle()) {
 		InitMediaType(&m_pFilter->m_inputMT);
 		InitSwapChain(false);
-	}
-}
-
-void CDX11VideoProcessor::SetPGSSubtitles(bool bPGSSubtitles) {
-	if (bPGSSubtitles != m_bPGSSubtitles) {
-		m_bPGSSubtitles = bPGSSubtitles;
-
-		CAutoLock cRendererLock(&m_pFilter->m_RendererLock);
-		UpdateBitmapShader();
 	}
 }

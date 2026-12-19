@@ -22,7 +22,6 @@
 #include <Mferror.h>
 #include "VideoRenderer.h"
 #include "VideoRendererInputPin.h"
-#include "CustomAllocator.h"
 
 //
 // CVideoRendererInputPin
@@ -47,10 +46,21 @@ STDMETHODIMP CVideoRendererInputPin::NonDelegatingQueryInterface(REFIID riid, vo
 	return __super::NonDelegatingQueryInterface(riid, ppv);
 }
 
+HRESULT CVideoRendererInputPin::BreakConnect()
+{
+	const HRESULT hr = __super::BreakConnect();
+	if (SUCCEEDED(hr)) {
+		m_pCustomAllocator.Release();
+		m_pNewMT.reset();
+	}
+	return hr;
+}
+
 STDMETHODIMP CVideoRendererInputPin::GetAllocator(IMemAllocator **ppAllocator)
 {
 	DLog(L"CVideoRendererInputPin::GetAllocator()");
 
+	CAutoLock cObjectLock(m_pLock);
 	if (m_bDXVA || m_bD3D11) {
 		// Renderer shouldn't manage allocator for DXVA/D3D11
 		return E_NOTIMPL;
@@ -69,14 +79,18 @@ STDMETHODIMP CVideoRendererInputPin::GetAllocator(IMemAllocator **ppAllocator)
 		return S_OK;
 	}
 
-	// No allocator yet, so propose our custom allocator.
+	// Reuse the proposal until NotifyAllocator selects an allocator.
+	if (m_pCustomAllocator) {
+		return m_pCustomAllocator->QueryInterface(IID_IMemAllocator, (void**)ppAllocator);
+	}
+
 	HRESULT hr = S_OK;
-	m_pCustomAllocator = new(std::nothrow) CCustomAllocator(L"Custom allocator", nullptr, this, &hr);
+	m_pCustomAllocator = new(std::nothrow) CCustomAllocator(L"Custom allocator", nullptr, &hr);
 	if (!m_pCustomAllocator) {
 		return E_OUTOFMEMORY;
 	}
 	if (FAILED(hr)) {
-		SAFE_DELETE(m_pCustomAllocator);
+		m_pCustomAllocator.Release();
 		return hr;
 	}
 
@@ -91,7 +105,11 @@ STDMETHODIMP CVideoRendererInputPin::GetAllocator(IMemAllocator **ppAllocator)
 
 STDMETHODIMP CVideoRendererInputPin::GetAllocatorRequirements(ALLOCATOR_PROPERTIES* pProps)
 {
-	// 1 buffer required
+	CheckPointer(pProps, E_POINTER);
+
+	// A non-zero buffer size is required: hardware decoders (e.g. MPC Video Decoder in D3D11/DXVA2 mode)
+	// only override cBuffers and pass this cbBuffer on to their own allocator, and CBaseAllocator::Alloc()
+	// fails with VFW_E_SIZENOTSET when it is 0, so the graph cannot run.
 	ZeroMemory(pProps, sizeof(ALLOCATOR_PROPERTIES));
 	pProps->cbBuffer = 1;
 	return S_OK;
@@ -125,8 +143,8 @@ STDMETHODIMP CVideoRendererInputPin::ReceiveConnection(IPin* pConnector, const A
 		props.cbBuffer = m_pBaseRenderer->CalcImageSize(mtNew, !FrameInVideoMem());
 
 		if (FAILED(pMemAllocator->SetProperties(&props, &actual))
-				|| FAILED(pMemAllocator->Commit())
-				|| props.cbBuffer != actual.cbBuffer) {
+				|| actual.cbBuffer < props.cbBuffer
+				|| FAILED(pMemAllocator->Commit())) {
 			return E_FAIL;
 		}
 
@@ -208,7 +226,7 @@ UINT STDMETHODCALLTYPE CVideoRendererInputPin::GetD3D11AdapterIndex()
 bool CVideoRendererInputPin::UsesCustomAllocator()
 {
 	return m_pCustomAllocator && m_pAllocator
-		&& IsEqualObject(m_pAllocator, static_cast<IMemAllocator*>(m_pCustomAllocator));
+		&& IsEqualObject(m_pAllocator, static_cast<IMemAllocator*>(m_pCustomAllocator.p));
 }
 
 void CVideoRendererInputPin::SetNewMediaType(const CMediaType& mt)

@@ -25,8 +25,9 @@
 #include <memory>
 #include <ID3DVideoMemoryConfiguration.h>
 
+#include "CustomAllocator.h"
+
 class CMpcVideoRenderer;
-class CCustomAllocator;
 
 class CVideoRendererInputPin
 	: public CRendererInputPin
@@ -35,13 +36,11 @@ class CVideoRendererInputPin
 	, public ID3D11DecoderConfiguration
 {
 private:
-	friend class CCustomAllocator;
-
 	CMpcVideoRenderer* m_pBaseRenderer;
 	bool m_bDXVA = false;
 	bool m_bD3D11 = false;
 
-	CCustomAllocator* m_pCustomAllocator = nullptr;
+	CComPtr<CCustomAllocator> m_pCustomAllocator;
 	std::unique_ptr<CMediaType> m_pNewMT;
 
 	CCritSec m_csReceive;
@@ -57,6 +56,8 @@ public:
 	// CUnknown
 	DECLARE_IUNKNOWN
 	STDMETHODIMP NonDelegatingQueryInterface(REFIID riid, void** ppv);
+
+	HRESULT BreakConnect() override;
 
 	// CBaseInputPin
 	STDMETHODIMP GetAllocator(IMemAllocator **ppAllocator);

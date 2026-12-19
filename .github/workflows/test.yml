@@ -1,0 +1,49 @@
+name: Test VideoRenderer
+
+# Fork addition, kept separate from upstream's main.yml so upstream merges
+# don't conflict. Builds the renderer with build_mpcvr.cmd, then builds and
+# runs Tests\MpcVideoRendererTests for x64 and x86. The filter tests load the
+# freshly built MpcVideoRenderer(64).ax from _bin\Filter_*.
+
+on:
+  push:
+    paths-ignore:
+      - '**.txt'
+      - '**.md'
+  pull_request:
+    paths-ignore:
+      - '**.txt'
+      - '**.md'
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-2022
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Build VideoRenderer
+        run: |
+          .\\build_mpcvr.cmd NoWait
+        shell: pwsh
+
+      - name: Build and run tests
+        run: |
+          $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          $failed = 0
+          foreach ($platform in 'x64', 'Win32') {
+            $short = if ($platform -eq 'x64') { 'x64' } else { 'x86' }
+            & $msbuild Tests\MpcVideoRendererTests.vcxproj /m /nologo /v:minimal /p:Configuration=Release /p:Platform=$platform "/p:SolutionDir=${{ github.workspace }}\"
+            if ($LASTEXITCODE -ne 0) { throw "Test build failed for $platform" }
+            Write-Host "=== Running tests ($short)"
+            & "_bin\Tests_$short\MpcVideoRendererTests.exe"
+            if ($LASTEXITCODE -ne 0) { $failed++ }
+          }
+          if ($failed) { throw "Tests failed on $failed platform(s)" }
+        shell: pwsh

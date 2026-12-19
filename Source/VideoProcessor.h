@@ -229,6 +229,10 @@ public:
 	virtual BOOL GetAlignmentSize(const CMediaType& mt, SIZE& Size) = 0;
 
 	virtual HRESULT ProcessSample(IMediaSample* pSample) = 0;
+	// How much earlier than usual the next sample is needed, in 100 ns units.
+	virtual REFERENCE_TIME GetSampleLead() { return 0; }
+	// The latest sample was not shown itself, but a picture generated for a time shortly before it.
+	virtual bool IsGeneratedPictureShown() { return false; }
 	virtual HRESULT Render(int field, const REFERENCE_TIME frameStartTime) = 0;
 	virtual HRESULT FillBlack() = 0;
 
@@ -287,7 +291,7 @@ public:
 		return m_srcExFmt;
 	};
 
-	virtual void SetPGSSubtitles(bool bPGSSubtitles) = 0;
+	void SetPGSSubtitles(bool bPGSSubtitles);
 
 protected:
 	// source is PQ
