@@ -798,7 +798,7 @@ HRESULT GetShaderConvertColor(
 				"{\n"
 				"    color.rgb = pow(max((color.rgb * TrimSlope) + TrimOffset, 0.00001), TrimPower);\n"
 				"    float Y = 0.2627f * color.r + 0.6780f * color.g + 0.0593f * color.b;\n"
-				"    color.rgb = color.rgb * pow(max((1.0 + ChromaWeight) * color.rgb / Y, 0.0), SaturationGain);\n"
+				"    color.rgb = saturate(color.rgb * pow(max((1.0 + ChromaWeight) * color.rgb / Y, 0.0), SaturationGain));\n"
 				"    return color;\n"
 				"}\n"
 			);
