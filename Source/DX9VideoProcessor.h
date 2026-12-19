@@ -124,6 +124,7 @@ private:
 	CComPtr<CDX9SubPicAllocator> m_pSubPicAllocator;
 	void UpdateSubPic();
 
+	CCritSec m_csDeviceThread;
 	CAMEvent m_evInit;
 	CAMEvent m_evResize;
 	CAMEvent m_evReset;
