@@ -647,7 +647,7 @@ void CopyFrameBGR48(const UINT lines, BYTE* dst, UINT dst_pitch, const BYTE* src
 
 void CopyFrameBGRA64(const UINT lines, BYTE* dst, UINT dst_pitch, const BYTE* src, int src_pitch)
 {
-	UINT line_pixels = abs(src_pitch) / 8;
+	const UINT line_pixels = std::min<UINT>(abs(src_pitch), dst_pitch) / 8;
 
 	for (UINT y = 0; y < lines; ++y) {
 		uint64_t* src64 = (uint64_t*)src;
@@ -665,7 +665,7 @@ void CopyFrameBGRA64(const UINT lines, BYTE* dst, UINT dst_pitch, const BYTE* sr
 
 void CopyFrameB64A(const UINT lines, BYTE* dst, UINT dst_pitch, const BYTE* src, int src_pitch)
 {
-	UINT line_pixels = abs(src_pitch) / 8;
+	const UINT line_pixels = std::min<UINT>(abs(src_pitch), dst_pitch) / 8;
 
 	for (UINT y = 0; y < lines; ++y) {
 		uint64_t* src64 = (uint64_t*)src;
@@ -685,28 +685,33 @@ void CopyFrameB64A(const UINT lines, BYTE* dst, UINT dst_pitch, const BYTE* src,
 void CopyFrameYV12(const UINT lines, BYTE* dst, UINT dst_pitch, const BYTE* src, int src_pitch)
 {
 	ASSERT(src_pitch > 0);
+	if (src_pitch <= 0) {
+		return;
+	}
 
-	if (dst_pitch == src_pitch) {
-		memcpy(dst, src, dst_pitch * lines);
+	if (dst_pitch == (UINT)src_pitch) {
+		memcpy(dst, src, size_t(dst_pitch) * lines);
 		return;
 	}
 
 	const UINT chromaheight = lines / 3;
 	const UINT lumaheight = chromaheight * 2;
+	const UINT luma_bytes = std::min<UINT>(src_pitch, dst_pitch);
 
 	for (UINT y = 0; y < lumaheight; ++y) {
-		memcpy(dst, src, src_pitch);
+		memcpy(dst, src, luma_bytes);
 		src += src_pitch;
 		dst += dst_pitch;
 	}
 
 	src_pitch /= 2;
 	dst_pitch /= 2;
+	const UINT chroma_bytes = std::min<UINT>(src_pitch, dst_pitch);
 	for (UINT y = 0; y < chromaheight; ++y) {
-		memcpy(dst, src, src_pitch);
+		memcpy(dst, src, chroma_bytes);
 		src += src_pitch;
 		dst += dst_pitch;
-		memcpy(dst, src, src_pitch);
+		memcpy(dst, src, chroma_bytes);
 		src += src_pitch;
 		dst += dst_pitch;
 	}
@@ -753,7 +758,7 @@ void CopyFrameV210(const UINT lines, BYTE* dst, UINT dst_pitch, const BYTE* src,
 void CopyFrameY410(const UINT lines, BYTE* dst, UINT dst_pitch, const BYTE* src, int src_pitch)
 {
 	ASSERT(src_pitch > 0);
-	UINT line_pixels = src_pitch / 4;
+	const UINT line_pixels = std::min<UINT>(abs(src_pitch), dst_pitch) / 4;
 
 	for (UINT y = 0; y < lines; ++y) {
 		uint32_t* src32 = (uint32_t*)src;
@@ -793,7 +798,7 @@ void CopyFrameR210(const UINT lines, BYTE* dst, UINT dst_pitch, const BYTE* src,
 void CopyFrameR10k(const UINT lines, BYTE* dst, UINT dst_pitch, const BYTE* src, int src_pitch)
 {
 	ASSERT(src_pitch > 0);
-	UINT line_pixels = src_pitch / 4;
+	const UINT line_pixels = std::min<UINT>(abs(src_pitch), dst_pitch) / 4;
 
 	for (UINT y = 0; y < lines; ++y) {
 		uint32_t* src32 = (uint32_t*)src;
@@ -813,7 +818,7 @@ void CopyFrameR10k(const UINT lines, BYTE* dst, UINT dst_pitch, const BYTE* src,
 void CopyPlane10to16(const UINT lines, BYTE* dst, UINT dst_pitch, const BYTE* src, int src_pitch)
 {
 	ASSERT(src_pitch > 0);
-	UINT line_pixels = src_pitch / 2;
+	const UINT line_pixels = std::min<UINT>(abs(src_pitch), dst_pitch) / 2;
 
 	for (UINT y = 0; y < lines; ++y) {
 		uint16_t* src16 = (uint16_t*)src;
