@@ -2445,7 +2445,13 @@ BOOL CDX11VideoProcessor::GetAlignmentSize(const CMediaType& mt, SIZE& Size)
 		else if (FmtParams.cformat == CF_BGRA64 || FmtParams.cformat == CF_B64A) {
 			// nothing
 		}
+		else if (FmtParams.cformat == CF_v210) {
+			Size.cx = ALIGN(Size.cx, 48);
+		}
 		else {
+			if (!m_pDevice || !m_pDeviceContext) {
+				return FALSE;
+			}
 			auto pBIH = GetBIHfromVIHs(&mt);
 			if (!pBIH) {
 				return FALSE;
