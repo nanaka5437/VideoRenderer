@@ -672,11 +672,8 @@ HRESULT CDX11VideoProcessor::Init(const HWND hwnd, const bool displayHdrChanged,
 	hr = SetDevice(pDevice, nullptr);
 	pDevice->Release();
 
-	if (S_OK == hr) {
-		m_nCurrentAdapter = currentAdapter;
-		if (pChangeDevice) {
-			*pChangeDevice = true;
-		}
+	if (S_OK == hr && pChangeDevice) {
+		*pChangeDevice = true;
 	}
 
 	if (m_VendorId == PCIV_INTEL && CPUInfo::HaveSSE41()) {
@@ -1591,6 +1588,7 @@ HRESULT CDX11VideoProcessor::SetDevice(ID3D11Device *pDevice, ID3D11DeviceContex
 	if (pContext) {
 		hr = pContext->QueryInterface(IID_PPV_ARGS(&m_pDeviceContext));
 		if (FAILED(hr)) {
+			ReleaseDevice();
 			return hr;
 		}
 	} else {
@@ -1620,6 +1618,21 @@ HRESULT CDX11VideoProcessor::SetDevice(ID3D11Device *pDevice, ID3D11DeviceContex
 	DXGI_ADAPTER_DESC dxgiAdapterDesc = {};
 	hr = pDXGIAdapter->GetDesc(&dxgiAdapterDesc);
 	if (SUCCEEDED(hr)) {
+		// SetDevice can also be called by a decoder using a different DXGI factory.
+		// Resolve the device in our factory before restoring the media type.
+		for (UINT index = 0; m_pDXGIFactory1; ++index) {
+			CComPtr<IDXGIAdapter> adapter;
+			if (FAILED(m_pDXGIFactory1->EnumAdapters(index, &adapter))) {
+				break;
+			}
+			DXGI_ADAPTER_DESC desc = {};
+			if (SUCCEEDED(adapter->GetDesc(&desc))
+					&& desc.AdapterLuid.LowPart == dxgiAdapterDesc.AdapterLuid.LowPart
+					&& desc.AdapterLuid.HighPart == dxgiAdapterDesc.AdapterLuid.HighPart) {
+				m_nCurrentAdapter = index;
+				break;
+			}
+		}
 		m_VendorId = dxgiAdapterDesc.VendorId;
 		m_strAdapterDescription = std::format(L"{} ({:04X}:{:04X})", dxgiAdapterDesc.Description, dxgiAdapterDesc.VendorId, dxgiAdapterDesc.DeviceId);
 		DLog(L"Graphics DXGI adapter: {}", m_strAdapterDescription);
@@ -1755,6 +1768,9 @@ HRESULT CDX11VideoProcessor::SetDevice(ID3D11Device *pDevice, ID3D11DeviceContex
 		if (FAILED(hr)) {
 			ReleaseDevice();
 			return hr;
+		}
+		if (m_pFilter->m_inputMT.IsValid()) {
+			UpdatePostScaleTexures();
 		}
 	}
 
@@ -2226,13 +2242,15 @@ BOOL CDX11VideoProcessor::InitMediaType(const CMediaType* pmt)
 		if (!ret && ((m_bHdrPassthrough || m_bHdrLocalToneMapping) && m_bHdrPassthroughSupport && SourceIsHDR() && !m_pDXGISwapChain4)) {
 			ret = true;
 		}
-		if (ret) {
+		if (ret && m_pDXGISwapChain1) {
 			ReleaseSwapChain();
 			Init(m_hWnd, false);
 		}
 	}
 
-	if (Preferred10BitOutput() && m_SwapChainFmt == DXGI_FORMAT_B8G8R8A8_UNORM) {
+	// SetDevice restores the media type before creating the new swap chain.
+	// The cached format still belongs to the previous device at that point.
+	if (m_pDXGISwapChain1 && Preferred10BitOutput() && m_SwapChainFmt == DXGI_FORMAT_B8G8R8A8_UNORM) {
 		ReleaseSwapChain();
 		Init(m_hWnd, false);
 	}
