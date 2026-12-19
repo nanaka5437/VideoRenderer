@@ -142,6 +142,7 @@ private:
 	// Propose m_pProposedMT to the upstream filter; called when it will use our allocator.
 	void ProposeNewMediaType();
 
+	CCritSec                  m_csSubPic;
 	CComPtr<ISubPicProvider>  m_pSubPicProvider;
 	CComPtr<ISubPicQueue>     m_pSubPicQueue;
 
@@ -155,6 +156,7 @@ public:
 	// CBaseRenderer
 	HRESULT CheckMediaType(const CMediaType *pmt) override;
 	HRESULT SetMediaType(const CMediaType *pmt) override;
+	HRESULT BreakConnect() override;
 	HRESULT DoRenderSample(IMediaSample* pSample) override;
 	HRESULT Receive(IMediaSample* pMediaSample) override;
 	HRESULT ShouldDrawSampleNow(IMediaSample* pMediaSample, REFERENCE_TIME* ptrStart, REFERENCE_TIME* ptrEnd) override;

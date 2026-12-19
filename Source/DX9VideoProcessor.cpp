@@ -330,7 +330,10 @@ CDX9VideoProcessor::CDX9VideoProcessor(CMpcVideoRenderer* pFilter, const Setting
 
 CDX9VideoProcessor::~CDX9VideoProcessor()
 {
-	m_pFilter->m_pSubPicQueue.Release();
+	{
+		CAutoLock cSubPicLock(&m_pFilter->m_csSubPic);
+		m_pFilter->m_pSubPicQueue.Release();
+	}
 	m_pSubPicAllocator.Release();
 
 	if (m_deviceThread.joinable()) {
@@ -3626,14 +3629,21 @@ void CDX9VideoProcessor::UpdateSubPic()
 {
 	ASSERT(m_pD3DDevEx);
 
-	if (m_pFilter->m_pSubPicProvider) {
+	CComPtr<ISubPicProvider> pSubPicProvider;
+	CComPtr<ISubPicQueue> pSubPicQueue;
+	{
+		CAutoLock cSubPicLock(&m_pFilter->m_csSubPic);
+		pSubPicProvider = m_pFilter->m_pSubPicProvider;
+		pSubPicQueue = m_pFilter->m_pSubPicQueue;
+	}
+
+	if (pSubPicProvider) {
 		if (m_pSubPicAllocator) {
 			m_pSubPicAllocator->ChangeDevice(m_pD3DDevEx);
 		}
 
-		if (m_pFilter->m_pSubPicQueue) {
-			m_pFilter->m_pSubPicQueue->Invalidate();
-			m_pFilter->m_pSubPicQueue->SetSubPicProvider(m_pFilter->m_pSubPicProvider);
+		if (pSubPicQueue) {
+			pSubPicQueue->Invalidate();
 		}
 	}
 }
