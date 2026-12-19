@@ -288,12 +288,20 @@ bool CVideoProcessor::CheckDoviMetadata(const MediaSideDataDOVIMetadata* pDOVIMe
 	if (SourceIsDoviFel(pDOVIMetadata))
 		return false;
 
+	if (pDOVIMetadata->Header.bl_bit_depth < 1 || pDOVIMetadata->Header.bl_bit_depth > 16
+			|| pDOVIMetadata->Header.coef_log2_denom > 31) {
+		return false;
+	}
+
 	for (const auto& curve : pDOVIMetadata->Mapping.curves) {
 		if (curve.num_pivots < 2 || curve.num_pivots > 9) {
 			return false;
 		}
 		for (int i = 0; i < int(curve.num_pivots - 1); i++) {
 			if (curve.mapping_idc[i] > maxReshapeMethon) { // 0 polynomial, 1 mmr
+				return false;
+			}
+			if (curve.mapping_idc[i] == 1 && (curve.mmr_order[i] < 1 || curve.mmr_order[i] > 3)) {
 				return false;
 			}
 		}

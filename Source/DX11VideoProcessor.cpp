@@ -720,6 +720,7 @@ void CDX11VideoProcessor::ReleaseVP()
 	m_pDoviCurvesConstantBuffer.Release();
 
 	m_D3D11VP.ReleaseVideoProcessor();
+	ReleaseHdrMeasure();
 	m_strCorrection = nullptr;
 
 	m_srcParams      = {};
@@ -946,10 +947,15 @@ float CDX11VideoProcessor::GetSdrToneMappingPeak() const
 	if (!m_bSdrToneMapping) {
 		return 0.0f;
 	}
-	const auto& meta = m_hdr10.bValid ? m_hdr10 : m_lastHdr10;
+	const UINT maxCLL = m_hdr10.hdr10.MaxContentLightLevel
+		? m_hdr10.hdr10.MaxContentLightLevel
+		: (m_lastHdr10.bValid ? m_lastHdr10.hdr10.MaxContentLightLevel : 0);
+	const UINT maxMastering = m_hdr10.bValid
+		? m_hdr10.hdr10.MaxMasteringLuminance
+		: (m_lastHdr10.bValid ? m_lastHdr10.hdr10.MaxMasteringLuminance : 0);
 	return SdrToneMappingPeakNits(
-		meta.bValid ? static_cast<float>(meta.hdr10.MaxContentLightLevel) : 0.0f,
-		meta.bValid ? static_cast<float>(meta.hdr10.MaxMasteringLuminance) : 0.0f, // in nits, as CopySample stores it
+		static_cast<float>(maxCLL),
+		static_cast<float>(maxMastering), // in nits, as CopySample stores it
 		m_Dovi.bValid ? &m_Dovi.msd : nullptr,
 		m_iSDRDisplayNits);
 }
@@ -1386,7 +1392,7 @@ HRESULT CDX11VideoProcessor::SetShaderDoviCurves()
 		bool has_poly = false, has_mmr = false, mmr_single = true;
 		uint32_t mmr_idx = 0, min_order = 3, max_order = 1;
 
-		const float scale_coef = 1.0f / (1 << m_Dovi.msd.Header.coef_log2_denom);
+		const float scale_coef = 1.0f / (1u << m_Dovi.msd.Header.coef_log2_denom);
 		const int num_coef = curve.num_pivots - 1;
 		for (int i = 0; i < num_coef; i++) {
 			switch (curve.mapping_idc[i]) {
@@ -1398,31 +1404,34 @@ HRESULT CDX11VideoProcessor::SetShaderDoviCurves()
 				out.coeffs_data[i].w = 0.0f; // order=0 signals polynomial
 				break;
 			case 1: // mmr
-				min_order = std::min<int>(min_order, curve.mmr_order[i]);
-				max_order = std::max<int>(max_order, curve.mmr_order[i]);
-				mmr_single = !has_mmr;
-				has_mmr = true;
-				out.coeffs_data[i].x = scale_coef * curve.mmr_constant[i];
-				out.coeffs_data[i].y = static_cast<float>(mmr_idx);
-				out.coeffs_data[i].w = static_cast<float>(curve.mmr_order[i]);
-				for (int j = 0; j < curve.mmr_order[i]; j++) {
-					// store weights per order as two packed float4s
-					out.mmr_data[mmr_idx].x = scale_coef * curve.mmr_coef[i][j][0];
-					out.mmr_data[mmr_idx].y = scale_coef * curve.mmr_coef[i][j][1];
-					out.mmr_data[mmr_idx].z = scale_coef * curve.mmr_coef[i][j][2];
-					out.mmr_data[mmr_idx].w = 0.0f; // unused
-					mmr_idx++;
-					out.mmr_data[mmr_idx].x = scale_coef * curve.mmr_coef[i][j][3];
-					out.mmr_data[mmr_idx].y = scale_coef * curve.mmr_coef[i][j][4];
-					out.mmr_data[mmr_idx].z = scale_coef * curve.mmr_coef[i][j][5];
-					out.mmr_data[mmr_idx].w = scale_coef * curve.mmr_coef[i][j][6];
-					mmr_idx++;
+				{
+					const int mmrOrder = std::clamp<int>(curve.mmr_order[i], 1, 3);
+					min_order = std::min<int>(min_order, mmrOrder);
+					max_order = std::max<int>(max_order, mmrOrder);
+					mmr_single = !has_mmr;
+					has_mmr = true;
+					out.coeffs_data[i].x = scale_coef * curve.mmr_constant[i];
+					out.coeffs_data[i].y = static_cast<float>(mmr_idx);
+					out.coeffs_data[i].w = static_cast<float>(mmrOrder);
+					for (int j = 0; j < mmrOrder && mmr_idx + 1 < std::size(out.mmr_data); j++) {
+						// store weights per order as two packed float4s
+						out.mmr_data[mmr_idx].x = scale_coef * curve.mmr_coef[i][j][0];
+						out.mmr_data[mmr_idx].y = scale_coef * curve.mmr_coef[i][j][1];
+						out.mmr_data[mmr_idx].z = scale_coef * curve.mmr_coef[i][j][2];
+						out.mmr_data[mmr_idx].w = 0.0f; // unused
+						mmr_idx++;
+						out.mmr_data[mmr_idx].x = scale_coef * curve.mmr_coef[i][j][3];
+						out.mmr_data[mmr_idx].y = scale_coef * curve.mmr_coef[i][j][4];
+						out.mmr_data[mmr_idx].z = scale_coef * curve.mmr_coef[i][j][5];
+						out.mmr_data[mmr_idx].w = scale_coef * curve.mmr_coef[i][j][6];
+						mmr_idx++;
+					}
 				}
 				break;
 			}
 		}
 
-		const float scale = 1.0f / ((1 << m_Dovi.msd.Header.bl_bit_depth) - 1);
+		const float scale = 1.0f / ((1u << m_Dovi.msd.Header.bl_bit_depth) - 1);
 		const int n = curve.num_pivots - 2;
 		for (int i = 0; i < n; i++) {
 			out.pivots_data[i].x = scale * curve.pivots[i + 1];
@@ -2874,6 +2883,7 @@ HRESULT CDX11VideoProcessor::CopySample(IMediaSample* pSample)
 	if (CComQIPtr<IMediaSideData> pMediaSideData = pSample) {
 		// m_bSdrToneMapping needs it too, and that path runs with the other two off
 		if (SourceIsHDR10orHLG() && (m_bHdrPassthrough || m_bHdrLocalToneMapping || m_bSdrToneMapping)) {
+			bool bUpdateSdrLuminance = false;
 			MediaSideDataHDR* hdr = nullptr;
 			size_t size = 0;
 			hr = pMediaSideData->GetSideData(IID_MediaSideDataHDR, (const BYTE**)&hdr, &size);
@@ -2897,6 +2907,7 @@ HRESULT CDX11VideoProcessor::CopySample(IMediaSample* pSample)
 
 					m_hdr10.hdr10.MaxMasteringLuminance = static_cast<UINT>(std::lround(hdr->max_display_mastering_luminance));
 					m_hdr10.hdr10.MinMasteringLuminance = static_cast<UINT>(std::lround(hdr->min_display_mastering_luminance * 10000.0));
+					bUpdateSdrLuminance = true;
 				}
 			}
 
@@ -2906,9 +2917,11 @@ HRESULT CDX11VideoProcessor::CopySample(IMediaSample* pSample)
 			if (SUCCEEDED(hr) && size == sizeof(MediaSideDataHDRContentLightLevel)) {
 				m_hdr10.hdr10.MaxContentLightLevel      = hdrCLL->MaxCLL;
 				m_hdr10.hdr10.MaxFrameAverageLightLevel = hdrCLL->MaxFALL;
-				if (m_bSdrToneMapping) {
-					SetShaderLuminanceParams(); // the curve is built from this
-				}
+				bUpdateSdrLuminance = true;
+			}
+
+			if (m_bSdrToneMapping && bUpdateSdrLuminance) {
+				SetShaderLuminanceParams(); // the curve is built from this
 			}
 		}
 
@@ -2990,6 +3003,7 @@ HRESULT CDX11VideoProcessor::CopySample(IMediaSample* pSample)
 				};
 
 				// Level 1 + 3
+				m_DoviExtensionMetadata.L1.present = false;
 				for (uint32_t i = 0; i < LAV_DOVI_MAX_EXTENSIONS; ++i) {
 					if (pDOVIMetadata->Extensions[i].level == 1) {
 						auto& Level1 = pDOVIMetadata->Extensions[i].Level1;
@@ -3121,6 +3135,8 @@ HRESULT CDX11VideoProcessor::CopySample(IMediaSample* pSample)
 					m_DoviExtensionMetadata.L2.trim_power = t_power / 4096.0f;
 					m_DoviExtensionMetadata.L2.trim_saturation_gain = t_sat / 4096.0f;
 					m_DoviExtensionMetadata.L2.trim_chroma_weight = t_chroma / 4096.0f;
+				} else {
+					m_DoviExtensionMetadata.L2 = {};
 				}
 
 				SetDolbyVisionDynamicParams();
@@ -4081,7 +4097,8 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 			m_bVPScalingUseShaders = rSrc.Width() != dstRect.Width() || rSrc.Height() != dstRect.Height();
 		}
 
-		if (rSrc != dstRect || rotation != 0) {
+		if (rSrc != dstRect || rotation != 0 || m_bFlip
+				|| (m_pPSHalfOUtoInterlace && !m_pPSCorrection && !m_pPSHDR10ToneMapping && m_pPostScaleShaders.empty())) {
 			hr = ResizeShaderPass(*pInputTexture, pRT, rSrc, dstRect, rotation);
 		} else {
 			pTex = pInputTexture; // Hmm
@@ -4150,8 +4167,8 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 
 			StepSetting();
 			FLOAT ConstData[] = {
-				(float)pTex->desc.Height, 0,
-				(float)dstRect.top / pTex->desc.Height, (float)dstRect.bottom / pTex->desc.Height,
+				(float)pInputTexture->desc.Height, 0,
+				(float)dstRect.top / pInputTexture->desc.Height, (float)dstRect.bottom / pInputTexture->desc.Height,
 			};
 			D3D11_MAPPED_SUBRESOURCE mr;
 			hr = m_pDeviceContext->Map(m_pHalfOUtoInterlaceConstantBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mr);
@@ -4914,6 +4931,13 @@ void CDX11VideoProcessor::Flush()
 
 	m_DoviExtensionMetadata = {};
 	m_lastDoViDynamicConstantsBuffer = {};
+	if (m_pHdrStateUAV && m_pDeviceContext) {
+		const UINT zeros[4] = {};
+		m_pDeviceContext->ClearUnorderedAccessViewUint(m_pHdrStateUAV, zeros);
+	}
+	m_bHdrStatsCopyPending = false;
+	m_fHdrMeasuredPeakNits = 0.0f;
+	m_fHdrSmoothedPeakNits = 0.0f;
 #ifndef NDEBUG
 	UpdateStatsStatic();
 #endif
