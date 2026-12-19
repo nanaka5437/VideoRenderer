@@ -415,49 +415,40 @@ void ShaderGetPixels(
 					"colorY = (colorY * 2 + y1 + y2) / 4;\n");
 			}
 			code.append("float2 colorUV;\n");
-			if (chromaScaling == CHROMA_Nearest || fmtParams.Subsampling == 444) {
-				if (fmtParams.cformat == CF_NV12) {
-					code.append("colorUV = tex2D(sUV, t0).ra;\n");
-				} else {
-					code.append("colorUV = tex2D(sUV, t0).rg;\n");
+			{
+				const char* uvSwizzle = (fmtParams.pDX9Planes && fmtParams.pDX9Planes->FmtPlane2 == D3DFMT_A8L8) ? "ra" : "rg";
+				if (chromaScaling == CHROMA_Nearest || fmtParams.Subsampling == 444) {
+					code += std::format("colorUV = tex2D(sUV, t0).{};\n", uvSwizzle);
 				}
-			}
-			else if (chromaScaling == CHROMA_CatmullRom && fmtParams.Subsampling == 420) {
-				code.append("float2 pos = t0 * (wh*0.5);\n"
-					"float2 t = frac(pos);\n"
-					"pos -= t;\n");
-				code += std::format("t = t{};\n", strChromaPos2);
-				code.append(code_CatmullRom_weights);
-				for (int y = 0; y < 4; y++) {
-					for (int x = 0; x < 4; x++) {
-						if (fmtParams.cformat == CF_NV12) {
-							code += std::format("float2 c{}{} = tex2D(sUV, (pos + float2({}+0.5, {}+0.5))*dxdy2).ra;\n", x, y, x - 1, y - 1);
-						} else {
-							code += std::format("float2 c{}{} = tex2D(sUV, (pos + float2({}+0.5, {}+0.5))*dxdy2).rg;\n", x, y, x - 1, y - 1);
+				else if (chromaScaling == CHROMA_CatmullRom && fmtParams.Subsampling == 420) {
+					code.append("float2 pos = t0 * (wh*0.5);\n"
+						"float2 t = frac(pos);\n"
+						"pos -= t;\n");
+					code += std::format("t = t{};\n", strChromaPos2);
+					code.append(code_CatmullRom_weights);
+					for (int y = 0; y < 4; y++) {
+						for (int x = 0; x < 4; x++) {
+							code += std::format("float2 c{}{} = tex2D(sUV, (pos + float2({}+0.5, {}+0.5))*dxdy2).{};\n", x, y, x - 1, y - 1, uvSwizzle);
 						}
 					}
+					code.append(code_Bicubic_UV);
 				}
-				code.append(code_Bicubic_UV);
-			}
-			else if (chromaScaling == CHROMA_CatmullRom && fmtParams.Subsampling == 422) {
-				code.append(
-					"if (fmod(t0.x*w, 2) < 1.0) {\n"
-						"t0.x += 0.5*dx;\n"
-						"colorUV = tex2D(sUV, t0).rg;\n"
-					"} else {\n"
-						"t0.x -= 0.5*dx;\n"
-						"float2 c0 = tex2D(sUV, t0 + float2(-2*dx, 0)).rg;\n"
-						"float2 c1 = tex2D(sUV, t0).rg;\n"
-						"float2 c2 = tex2D(sUV, t0 + float2(2*dx, 0)).rg;\n"
-						"float2 c3 = tex2D(sUV, t0 + float2(4*dx, 0)).rg;\n"
-						"colorUV = CATMULLROM_05(c0,c1,c2,c3);\n"
-					"}\n");
-			}
-			else { // CHROMA_Bilinear
-				if (fmtParams.cformat == CF_NV12) {
-					code.append("colorUV = tex2D(sUV, t1).ra;\n");
-				} else {
-					code.append("colorUV = tex2D(sUV, t1).rg;\n");
+				else if (chromaScaling == CHROMA_CatmullRom && fmtParams.Subsampling == 422) {
+					code += std::format(
+						"if (fmod(t0.x*w, 2) < 1.0) {{\n"
+							"t0.x += 0.5*dx;\n"
+							"colorUV = tex2D(sUV, t0).{};\n"
+						"}} else {{\n"
+							"t0.x -= 0.5*dx;\n"
+							"float2 c0 = tex2D(sUV, t0 + float2(-2*dx, 0)).{};\n"
+							"float2 c1 = tex2D(sUV, t0).{};\n"
+							"float2 c2 = tex2D(sUV, t0 + float2(2*dx, 0)).{};\n"
+							"float2 c3 = tex2D(sUV, t0 + float2(4*dx, 0)).{};\n"
+							"colorUV = CATMULLROM_05(c0,c1,c2,c3);\n"
+						"}}\n", uvSwizzle, uvSwizzle, uvSwizzle, uvSwizzle, uvSwizzle);
+				}
+				else { // CHROMA_Bilinear
+					code += std::format("colorUV = tex2D(sUV, t1).{};\n", uvSwizzle);
 				}
 			}
 			code.append("float4 color = float4(colorY, colorUV, 1);\n");
