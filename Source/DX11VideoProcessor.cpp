@@ -617,6 +617,9 @@ HRESULT CDX11VideoProcessor::Init(const HWND hwnd, const bool displayHdrChanged,
 
 		return hr;
 	}
+	// The adapter of the window, and not the one of the device: a decoder may hand over a device of
+	// another adapter, which has to stay until the window moves to a display of a different one.
+	m_nCurrentAdapter = currentAdapter;
 
 	ReleaseSwapChain();
 	m_pDXGIFactory2.Release();
@@ -730,7 +733,6 @@ void CDX11VideoProcessor::ReleaseVP()
 void CDX11VideoProcessor::ReleaseDevice()
 {
 	DLog(L"CDX11VideoProcessor::ReleaseDevice()");
-	m_nCurrentAdapter = -1;
 
 	ReleaseVP();
 	m_D3D11VP.ReleaseVideoDevice();
@@ -1618,21 +1620,6 @@ HRESULT CDX11VideoProcessor::SetDevice(ID3D11Device *pDevice, ID3D11DeviceContex
 	DXGI_ADAPTER_DESC dxgiAdapterDesc = {};
 	hr = pDXGIAdapter->GetDesc(&dxgiAdapterDesc);
 	if (SUCCEEDED(hr)) {
-		// SetDevice can also be called by a decoder using a different DXGI factory.
-		// Resolve the device in our factory before restoring the media type.
-		for (UINT index = 0; m_pDXGIFactory1; ++index) {
-			CComPtr<IDXGIAdapter> adapter;
-			if (FAILED(m_pDXGIFactory1->EnumAdapters(index, &adapter))) {
-				break;
-			}
-			DXGI_ADAPTER_DESC desc = {};
-			if (SUCCEEDED(adapter->GetDesc(&desc))
-					&& desc.AdapterLuid.LowPart == dxgiAdapterDesc.AdapterLuid.LowPart
-					&& desc.AdapterLuid.HighPart == dxgiAdapterDesc.AdapterLuid.HighPart) {
-				m_nCurrentAdapter = index;
-				break;
-			}
-		}
 		m_VendorId = dxgiAdapterDesc.VendorId;
 		m_strAdapterDescription = std::format(L"{} ({:04X}:{:04X})", dxgiAdapterDesc.Description, dxgiAdapterDesc.VendorId, dxgiAdapterDesc.DeviceId);
 		DLog(L"Graphics DXGI adapter: {}", m_strAdapterDescription);
