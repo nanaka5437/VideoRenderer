@@ -40,6 +40,7 @@ class CXySubPicProvider
 	CComPtr<ISubRenderProvider> m_pSubRenderProvider;
 	CComPtr<ISubRenderFrame> m_pSubFrame;
 	CCritSec m_csSubRenderProvider;
+	CCritSec m_csSubFrame;
 
 	REFERENCE_TIME  m_rtStart;
 	REFERENCE_TIME  m_rtStop;

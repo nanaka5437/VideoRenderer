@@ -34,7 +34,9 @@ CXySubPicProvider::CXySubPicProvider(ISubRenderProvider* provider)
 
 CXySubPicProvider::~CXySubPicProvider()
 {
-	CloseHandle(m_hEvtDelivered);
+	if (m_hEvtDelivered) {
+		CloseHandle(m_hEvtDelivered);
+	}
 }
 
 STDMETHODIMP CXySubPicProvider::NonDelegatingQueryInterface(REFIID riid, void** ppv)
@@ -49,23 +51,34 @@ STDMETHODIMP CXySubPicProvider::NonDelegatingQueryInterface(REFIID riid, void** 
 
 STDMETHODIMP CXySubPicProvider::DeliverFrame(REFERENCE_TIME start, REFERENCE_TIME stop, LPVOID context, ISubRenderFrame* subtitleFrame)
 {
-	m_rtStart = start;
-	m_rtStop = stop;
-	m_pSubFrame = subtitleFrame;
+	{
+		CAutoLock cAutoLock(&m_csSubFrame);
+		m_rtStart = start;
+		m_rtStop = stop;
+		m_pSubFrame = subtitleFrame;
+	}
 
-	SetEvent(m_hEvtDelivered);
+	if (m_hEvtDelivered) {
+		SetEvent(m_hEvtDelivered);
+	}
 	return S_OK;
 }
 
 STDMETHODIMP CXySubPicProvider::RequestFrame(REFERENCE_TIME start, REFERENCE_TIME stop, DWORD timeout)
 {
+	if (!m_pSubRenderProvider || !m_hEvtDelivered) {
+		return E_FAIL;
+	}
+
+	ResetEvent(m_hEvtDelivered);
+
 	HRESULT hr = E_FAIL;
 
 	if (FAILED(hr = m_pSubRenderProvider->RequestFrame(start, stop, NULL))) {
 		return hr;
 	}
 
-	if (WaitForSingleObject(m_hEvtDelivered, timeout) == WAIT_TIMEOUT) {
+	if (WaitForSingleObject(m_hEvtDelivered, timeout) != WAIT_OBJECT_0) {
 		return E_ABORT;
 	}
 
@@ -74,7 +87,12 @@ STDMETHODIMP CXySubPicProvider::RequestFrame(REFERENCE_TIME start, REFERENCE_TIM
 
 STDMETHODIMP CXySubPicProvider::GetID(ULONGLONG* id)
 {
-	return m_pSubFrame ? m_pSubFrame->GetBitmap(0, id, NULL, NULL, NULL, NULL) : E_FAIL;
+	CComPtr<ISubRenderFrame> pSubFrame;
+	{
+		CAutoLock cAutoLock(&m_csSubFrame);
+		pSubFrame = m_pSubFrame;
+	}
+	return pSubFrame ? pSubFrame->GetBitmap(0, id, NULL, NULL, NULL, NULL) : E_FAIL;
 }
 
 // ISubPicProvider
@@ -98,7 +116,16 @@ STDMETHODIMP CXySubPicProvider::Render(SubPicDesc& spd, REFERENCE_TIME rt, doubl
 		return E_INVALIDARG;
 	}
 
-	if (!m_pSubFrame || (m_rtStart > rt || rt >= m_rtStop)) {
+	CComPtr<ISubRenderFrame> pSubFrame;
+	REFERENCE_TIME rtStart, rtStop;
+	{
+		CAutoLock cAutoLock(&m_csSubFrame);
+		pSubFrame = m_pSubFrame;
+		rtStart = m_rtStart;
+		rtStop = m_rtStop;
+	}
+
+	if (!pSubFrame || (rtStart > rt || rt >= rtStop)) {
 		return E_FAIL;
 	}
 
@@ -106,7 +133,7 @@ STDMETHODIMP CXySubPicProvider::Render(SubPicDesc& spd, REFERENCE_TIME rt, doubl
 	SIZE sz;
 	BYTE* s;
 	int pitch;
-	HRESULT hr = m_pSubFrame->GetBitmap(0, NULL, &p, &sz, (LPCVOID*)(&s), &pitch);
+	HRESULT hr = pSubFrame->GetBitmap(0, NULL, &p, &sz, (LPCVOID*)(&s), &pitch);
 	if (FAILED(hr)) {
 		return hr;
 	}
@@ -127,8 +154,14 @@ STDMETHODIMP CXySubPicProvider::Render(SubPicDesc& spd, REFERENCE_TIME rt, doubl
 
 STDMETHODIMP CXySubPicProvider::GetTextureSize(POSITION pos, SIZE& MaxTextureSize, SIZE& VirtualSize, POINT& VirtualTopLeft)
 {
+	CComPtr<ISubRenderFrame> pSubFrame;
+	{
+		CAutoLock cAutoLock(&m_csSubFrame);
+		pSubFrame = m_pSubFrame;
+	}
+
 	CRect outputRect, clipRect;
-	if (m_pSubFrame && SUCCEEDED(m_pSubFrame->GetOutputRect(&outputRect)) && SUCCEEDED(m_pSubFrame->GetClipRect(&clipRect))) {
+	if (pSubFrame && SUCCEEDED(pSubFrame->GetOutputRect(&outputRect)) && SUCCEEDED(pSubFrame->GetClipRect(&clipRect))) {
 		MaxTextureSize = outputRect.Size();
 		VirtualSize = clipRect.Size();
 		VirtualTopLeft = clipRect.TopLeft();
