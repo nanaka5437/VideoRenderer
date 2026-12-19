@@ -4295,13 +4295,22 @@ HRESULT CDX11VideoProcessor::GetCurentImage(long *pDIBImage)
 	const bool bHdrPassthrough = (m_bHdrPassthroughSupport && (m_bHdrPassthrough || m_bHdrLocalToneMapping) && (SourceIsHDR() || m_bVPUseRTXVideoHDR));
 	const bool bSavedHdrPassthrough = m_bHdrPassthrough;
 	const bool bSavedHdrLocalToneMapping = m_bHdrLocalToneMapping;
+	CComPtr<ID3D11PixelShader> pSavedPSHDR10ToneMapping;
+	CComPtr<ID3D11Buffer> pSavedHDR10ToneMappingConstants;
+	CComPtr<ID3D11PixelShader> pSavedPSCorrection;
+	CComPtr<ID3D11Buffer> pSavedCorrectionConstants;
 
 	if (bHdrPassthrough) {
+		pSavedPSHDR10ToneMapping = m_pPSHDR10ToneMapping;
+		pSavedHDR10ToneMappingConstants = m_pHDR10ToneMappingConstants;
 		m_pPSHDR10ToneMapping.Release();
 		m_pHDR10ToneMappingConstants.Release();
 
 		if (m_D3D11VP.IsReady()) {
+			pSavedPSCorrection = m_pPSCorrection;
+			pSavedCorrectionConstants = m_pCorrectionConstants;
 			m_pPSCorrection.Release();
+			m_pCorrectionConstants.Release();
 
 			// The VP was set up for PQ/BT.2020 passthrough. If the GPU accepted it, the frame was decoded
 			// with the BT.2020 matrix, so use the plain conversions; otherwise the VP fell back to BT.709.
@@ -4336,30 +4345,24 @@ HRESULT CDX11VideoProcessor::GetCurentImage(long *pDIBImage)
 
 	m_pFilter->m_pSub11CallBack = pSub11CallBack;
 
-	m_videoRect  = backupVidRect;
-	m_windowRect = backupWndRect;
-	UpdateTexures();
-	UpdatePostScaleTexures();
-
 	if (bHdrPassthrough) {
 		if (m_D3D11VP.IsReady()) {
-			m_pCorrectionConstants.Release();
-			m_pPSCorrection.Release();
-
-			if (m_srcExFmt.VideoTransferFunction == MFVideoTransFunc_HLG) {
-				EXECUTE_ASSERT(S_OK == CreatePShaderFromResource(&m_pPSCorrection, IDF_PS_11_CONVERT_HLG_TO_PQ));
-			}
+			m_pCorrectionConstants = pSavedCorrectionConstants;
+			m_pPSCorrection = pSavedPSCorrection;
 		} else {
 			m_bHdrPassthrough = bSavedHdrPassthrough;
 			m_bHdrLocalToneMapping = bSavedHdrLocalToneMapping;
 			UpdateConvertColorShader();
 		}
 
-		if (m_bHdrPassthroughSupport && m_bHdrLocalToneMapping) {
-			EXECUTE_ASSERT(S_OK == CreateHDR10ToneMappingShader());
-			DLogIf(m_pPSHDR10ToneMapping, L"CDX11VideoProcessor::InitMediaType() m_pPSHDR10ToneMapping(type: '{}') created", m_iHdrLocalToneMappingType);
-		}
+		m_pPSHDR10ToneMapping = pSavedPSHDR10ToneMapping;
+		m_pHDR10ToneMappingConstants = pSavedHDR10ToneMappingConstants;
 	}
+
+	m_videoRect  = backupVidRect;
+	m_windowRect = backupWndRect;
+	UpdateTexures();
+	UpdatePostScaleTexures();
 
 	if (FAILED(hr)) {
 		return hr;
