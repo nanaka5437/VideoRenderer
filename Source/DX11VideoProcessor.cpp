@@ -602,21 +602,21 @@ HRESULT CDX11VideoProcessor::Init(const HWND hwnd, const bool displayHdrChanged,
 	IDXGIAdapter* pDXGIAdapter = nullptr;
 	const UINT currentAdapter = GetAdapter(hwnd, m_pDXGIFactory1, &pDXGIAdapter);
 	CheckPointer(pDXGIAdapter, E_FAIL);
-	if (m_nCurrentAdapter == currentAdapter) {
+	if (m_pDevice && m_nCurrentAdapter == currentAdapter) {
 		SAFE_RELEASE(pDXGIAdapter);
 
 		SetCallbackDevice();
 
+		HRESULT hr = S_OK;
 		if (m_hWnd &&
 				(!m_pDXGISwapChain1 || m_bExclusiveScreen != m_pFilter->m_bExclusiveScreen || bWindowChanged)) {
-			InitSwapChain(bWindowChanged);
+			hr = InitSwapChain(bWindowChanged);
 			UpdateStatsStatic();
 			m_pFilter->OnDisplayModeChange();
 		}
 
-		return S_OK;
+		return hr;
 	}
-	m_nCurrentAdapter = currentAdapter;
 
 	ReleaseSwapChain();
 	m_pDXGIFactory2.Release();
@@ -673,6 +673,7 @@ HRESULT CDX11VideoProcessor::Init(const HWND hwnd, const bool displayHdrChanged,
 	pDevice->Release();
 
 	if (S_OK == hr) {
+		m_nCurrentAdapter = currentAdapter;
 		if (pChangeDevice) {
 			*pChangeDevice = true;
 		}
@@ -732,6 +733,7 @@ void CDX11VideoProcessor::ReleaseVP()
 void CDX11VideoProcessor::ReleaseDevice()
 {
 	DLog(L"CDX11VideoProcessor::ReleaseDevice()");
+	m_nCurrentAdapter = -1;
 
 	ReleaseVP();
 	m_D3D11VP.ReleaseVideoDevice();
@@ -1667,6 +1669,7 @@ HRESULT CDX11VideoProcessor::SetDevice(ID3D11Device *pDevice, ID3D11DeviceContex
 	EXECUTE_ASSERT(S_OK == m_pDevice->CreateInputLayout(Layout, std::size(Layout), data, size, &m_pVSimpleInputLayout));
 
 	EXECUTE_ASSERT(S_OK == CreatePShaderFromResource(&m_pPS_Simple, IDF_PS_11_SIMPLE));
+	m_pPS_BitmapToFrame = m_pPS_Simple;
 
 #if TEST_SHADER
 	EXECUTE_ASSERT(S_OK == CreatePShaderFromResource(&m_pPS_TEST, IDF_PS_11_TEST));
@@ -1712,26 +1715,6 @@ HRESULT CDX11VideoProcessor::SetDevice(ID3D11Device *pDevice, ID3D11DeviceContex
 	}
 	ASSERT(S_OK == hr3);
 
-	if (m_pFilter->m_inputMT.IsValid()) {
-		if (!InitMediaType(&m_pFilter->m_inputMT)) {
-			ReleaseDevice();
-			return E_FAIL;
-		}
-	}
-
-	if (m_hWnd) {
-		hr = InitSwapChain(false);
-		if (FAILED(hr)) {
-			ReleaseDevice();
-			return hr;
-		}
-	}
-
-	SetCallbackDevice();
-	UpdateSubPic();
-
-	SetStereo3dTransform(m_iStereo3dTransform);
-
 	HRESULT hr4 = m_TexDither.Create(m_pDevice, DXGI_FORMAT_R16G16B16A16_FLOAT, dither_size, dither_size, Tex2D_DynamicShaderWrite);
 	if (S_OK == hr4) {
 		hr4 = GetDataFromResource(data, size, IDF_DITHER_32X32_FLOAT16);
@@ -1760,6 +1743,26 @@ HRESULT CDX11VideoProcessor::SetDevice(ID3D11Device *pDevice, ID3D11DeviceContex
 		}
 	}
 
+	if (m_pFilter->m_inputMT.IsValid()) {
+		if (!InitMediaType(&m_pFilter->m_inputMT)) {
+			ReleaseDevice();
+			return E_FAIL;
+		}
+	}
+
+	if (m_hWnd) {
+		hr = InitSwapChain(false);
+		if (FAILED(hr)) {
+			ReleaseDevice();
+			return hr;
+		}
+	}
+
+	SetCallbackDevice();
+	UpdateSubPic();
+
+	SetStereo3dTransform(m_iStereo3dTransform);
+
 	m_pFilter->OnDisplayModeChange();
 	UpdateStatsStatic();
 	UpdateStatsByWindow();
@@ -1782,7 +1785,7 @@ HRESULT CDX11VideoProcessor::InitSwapChain(bool bWindowChanged)
 		HandleHDRToggle();
 		UpdateBitmapShader();
 
-		if ((m_bHdrPassthrough || m_bHdrLocalToneMapping) && SourceIsHDR10orHLG()) {
+		if ((m_bHdrPassthrough || m_bHdrLocalToneMapping) && SourceIsHDR()) {
 			m_bHdrAllowSwitchDisplay = false;
 			InitMediaType(&m_pFilter->m_inputMT);
 			m_bHdrAllowSwitchDisplay = true;
@@ -2220,7 +2223,7 @@ BOOL CDX11VideoProcessor::InitMediaType(const CMediaType* pmt)
 
 	if (m_bHdrAllowSwitchDisplay && m_srcVideoTransferFunction != m_srcExFmt.VideoTransferFunction) {
 		auto ret = HandleHDRToggle();
-		if (!ret && ((m_bHdrPassthrough || m_bHdrLocalToneMapping) && m_bHdrPassthroughSupport && SourceIsHDR10orHLG() && !m_pDXGISwapChain4)) {
+		if (!ret && ((m_bHdrPassthrough || m_bHdrLocalToneMapping) && m_bHdrPassthroughSupport && SourceIsHDR() && !m_pDXGISwapChain4)) {
 			ret = true;
 		}
 		if (ret) {
@@ -2303,7 +2306,11 @@ BOOL CDX11VideoProcessor::InitMediaType(const CMediaType* pmt)
 
 	// Tex Video Processor
 	if (FAILED(hr) && FmtParams.DX11Format != DXGI_FORMAT_UNKNOWN) {
+		const bool bDropRtxHdrSwapChain = (m_bVPUseRTXVideoHDR || (m_pDXGISwapChain4 && !SourceIsHDR()));
 		m_bVPUseRTXVideoHDR = false;
+		if (bDropRtxHdrSwapChain && m_hWnd) {
+			InitSwapChain(false);
+		}
 		hr = InitializeTexVP(FmtParams, origW, origH);
 		if (SUCCEEDED(hr)) {
 			SetShaderConvertColorParams();
@@ -4194,6 +4201,10 @@ HRESULT CDX11VideoProcessor::SetWindowRect(const CRect& windowRect)
 	const UINT h = m_windowRect.Height();
 
 	if (m_pDXGISwapChain1 && !m_bExclusiveScreen) {
+		if (m_pDeviceContext) {
+			m_pDeviceContext->OMSetRenderTargets(0, nullptr, nullptr);
+			m_pDeviceContext->Flush();
+		}
 		hr = m_pDXGISwapChain1->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
 	}
 
@@ -4649,6 +4660,10 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 		m_bFrameInterpolation = config.bFrameInterpolation;
 		DXGI_SWAP_CHAIN_DESC1 desc1;
 		if (m_pDXGISwapChain1 && S_OK == m_pDXGISwapChain1->GetDesc1(&desc1) && desc1.BufferCount == oldBuffers) {
+			if (m_pDeviceContext) {
+				m_pDeviceContext->OMSetRenderTargets(0, nullptr, nullptr);
+				m_pDeviceContext->Flush();
+			}
 			const HRESULT hr = m_pDXGISwapChain1->ResizeBuffers(GetFlipBuffers(), desc1.Width, desc1.Height, DXGI_FORMAT_UNKNOWN, desc1.Flags);
 			DLogIf(FAILED(hr), L"CDX11VideoProcessor::Configure() : ResizeBuffers() failed with error {}", HR2Str(hr));
 		}
@@ -4788,7 +4803,7 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 		ReleaseSwapChain();
 		EXECUTE_ASSERT(S_OK == m_pFilter->Init(true));
 
-		if (changeHDR && (SourceIsHDR10orHLG() || m_bVPUseRTXVideoHDR || m_bVPRTXVideoHDR) || m_iHdrToggleDisplay) {
+		if (changeHDR && (SourceIsHDR() || m_bVPUseRTXVideoHDR || m_bVPRTXVideoHDR) || m_iHdrToggleDisplay) {
 			m_srcVideoTransferFunction = 0;
 			InitMediaType(&m_pFilter->m_inputMT);
 		}
@@ -4796,7 +4811,7 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 	}
 
 	if (changeHDR) {
-		if (SourceIsHDR10orHLG() || m_bVPUseRTXVideoHDR || m_bVPRTXVideoHDR || m_iHdrToggleDisplay) {
+		if (SourceIsHDR() || m_bVPUseRTXVideoHDR || m_bVPRTXVideoHDR || m_iHdrToggleDisplay) {
 			if (m_iSwapEffect == SWAPEFFECT_Discard) {
 				ReleaseSwapChain();
 				m_pFilter->Init(true);
@@ -5498,7 +5513,7 @@ void CDX11VideoProcessor::SwitchFullScreen(bool set)
 	m_bFullScreen = set;
 
 	if (HandleHDRToggle()) {
-		InitMediaType(&m_pFilter->m_inputMT);
 		InitSwapChain(false);
+		InitMediaType(&m_pFilter->m_inputMT);
 	}
 }
