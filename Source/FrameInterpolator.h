@@ -81,6 +81,9 @@ class CFrameInterpolator
 	CComPtr<ID3D11UnorderedAccessView> m_resultUAV;
 
 	HRESULT  m_status = S_FALSE; // S_FALSE until created, a failure is kept until Reset()
+	UINT     m_width  = 0;
+	UINT     m_height = 0;
+	DXGI_FORMAT m_format = DXGI_FORMAT_UNKNOWN;
 	bool     m_pq     = false;   // the pictures have PQ transfer function
 	int      m_latest = 0;
 	int      m_count  = 0;

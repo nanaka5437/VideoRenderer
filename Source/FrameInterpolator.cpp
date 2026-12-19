@@ -109,6 +109,9 @@ void CFrameInterpolator::Reset()
 	m_result.Release();
 	for (auto& timer : m_timers) timer = {};
 	m_status = S_FALSE;
+	m_width = m_height = 0;
+	m_format = DXGI_FORMAT_UNKNOWN;
+	m_pq = false;
 	m_count = 0;
 	m_searched = false;
 }
@@ -229,13 +232,20 @@ void CFrameInterpolator::SetConstants(ID3D11DeviceContext* ctx, float position)
 
 HRESULT CFrameInterpolator::Store(ID3D11Device* device, ID3D11DeviceContext* ctx, const Tex2D_t& picture, REFERENCE_TIME time, bool pq)
 {
-	const auto& desc = m_pictures[0].image.desc;
-	if (m_status == S_OK && (desc.Width != picture.desc.Width || desc.Height != picture.desc.Height || desc.Format != picture.desc.Format || m_pq != pq)) {
+	if (m_status != S_FALSE && (m_width != picture.desc.Width || m_height != picture.desc.Height || m_format != picture.desc.Format || m_pq != pq)) {
 		Reset();
 	}
 	if (m_status == S_FALSE) {
 		m_pq = pq;
-		m_status = Create(device, picture.desc);
+		const HRESULT hr = Create(device, picture.desc);
+		if (FAILED(hr)) {
+			Reset();
+		}
+		m_width  = picture.desc.Width;
+		m_height = picture.desc.Height;
+		m_format = picture.desc.Format;
+		m_pq     = pq;
+		m_status = hr;
 		DLogIf(FAILED(m_status), L"CFrameInterpolator::Create() failed with error {}", HR2Str(m_status));
 	}
 	if (FAILED(m_status)) return m_status;

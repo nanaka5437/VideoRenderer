@@ -721,7 +721,10 @@ void CDX11VideoProcessor::ReleaseVP()
 	m_interpolationSchedule = {};
 	m_searchEffort = {};
 	m_fieldMatcher.Reset();
+	m_pulldownTimes.Reset();
 	m_bFilmPicture = false;
+	m_filmRate = 0.0f;
+	m_rtSampleLead = 0;
 	m_rtPictureCost = 0;
 	m_rtPreparation = 0;
 	m_TexResize.Release();
@@ -4699,6 +4702,10 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 		m_interpolator.Reset();
 		m_interpolationSchedule = {};
 		m_searchEffort = {};
+		m_fieldMatcher.Reset();
+		m_pulldownTimes.Reset();
+		m_bFilmPicture = false;
+		m_filmRate = 0.0f;
 		m_iVPScalingDelay = VPSCALING_START_DELAY;
 	}
 
@@ -4951,8 +4958,11 @@ void CDX11VideoProcessor::Flush()
 	}
 
 	m_rtStart = 0;
+	m_rtSampleLead = 0;
 	m_interpolator.Forget();
 	m_fieldMatcher.Forget();
+	m_pulldownTimes.Reset();
+	m_bFilmPicture = false;
 	m_bGeneratedPictureShown = false;
 
 	m_DoviExtensionMetadata = {};

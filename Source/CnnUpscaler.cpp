@@ -34,14 +34,14 @@ HRESULT CCnnUpscaler::Init(ID3D11Device* device, int model) {
     HRESULT hr = device->CreateComputeShader(code,length,nullptr,&m_compute);
     if (FAILED(hr)) return hr;
     hr = device->CreatePixelShader(cnn_combine,sizeof(cnn_combine),nullptr,&m_combine);
-    if (FAILED(hr)) return hr;
+    if (FAILED(hr)) { m_compute.Release(); return hr; }
     D3D11_SAMPLER_DESC sampler{};
     sampler.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     sampler.ComparisonFunc = D3D11_COMPARISON_NEVER;
     sampler.MaxLOD = D3D11_FLOAT32_MAX;
     hr = device->CreateSamplerState(&sampler,&m_linear);
-    if (FAILED(hr)) return hr;
+    if (FAILED(hr)) { m_compute.Release(); m_combine.Release(); return hr; }
 
     auto upload = [&](auto& values, int index) {
         D3D11_BUFFER_DESC desc{sizeof(values), D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER};
@@ -50,6 +50,12 @@ HRESULT CCnnUpscaler::Init(ID3D11Device* device, int model) {
     };
     hr = tv ? upload(broadcastWeights,0) : upload(weights,0);
     if (SUCCEEDED(hr) && adaptive) hr = upload(adaptiveWeights,1);
+    if (FAILED(hr)) {
+        m_compute.Release();
+        m_combine.Release();
+        m_linear.Release();
+        for (auto& p : m_params) p.Release();
+    }
     return hr;
 }
 
@@ -65,7 +71,11 @@ HRESULT CCnnUpscaler::Allocate(ID3D11Device* device, UINT width, UINT height) {
     if (FAILED(hr)) return hr;
     hr = device->CreateShaderResourceView(tex,nullptr,&m_result);
     if (FAILED(hr)) return hr;
-    return device->CreateUnorderedAccessView(tex,nullptr,&m_output);
+    hr = device->CreateUnorderedAccessView(tex,nullptr,&m_output);
+    if (FAILED(hr)) {
+        m_result.Release();
+    }
+    return hr;
 }
 
 HRESULT CCnnUpscaler::Bind(ID3D11Device* device, ID3D11DeviceContext* ctx, int model,

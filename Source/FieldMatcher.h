@@ -70,11 +70,13 @@ private:
 // pictures, which are shown for 3 and 2 fields in turn, and film in interlaced frames, which always take 2.
 class CPulldownTimes
 {
-	REFERENCE_TIME m_time  = 0;
-	REFERENCE_TIME m_field = 0; // duration of a field, 0 if unknown
-	int m_last[3] = {};         // how many fields the frames before the latest one were shown, the latest of them first, 0 if unknown
+	bool           m_hasTime = false;
+	REFERENCE_TIME m_time    = 0;
+	REFERENCE_TIME m_field   = 0; // duration of a field, 0 if unknown
+	int m_last[3] = {};           // how many fields the frames before the latest one were shown, the latest of them first, 0 if unknown
 
 public:
+	void Reset();
 	// Adds the time of the next frame. A frame that is delivered again changes nothing.
 	void Add(REFERENCE_TIME time);
 	// How many fields the previous frame was shown, 2 or 3, or 0 if unknown.
