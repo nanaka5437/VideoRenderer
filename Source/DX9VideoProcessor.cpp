@@ -105,7 +105,7 @@ static HRESULT TextureBlt(IDirect3DDevice9* pD3DDev, MYD3DVERTEX<texcoords> v[4]
 		pD3DDev->SetTexture(i, nullptr);
 	}
 
-	return S_OK;
+	return hr;
 }
 
 HRESULT AlphaBlt(IDirect3DDevice9* pD3DDev, const RECT* pSrc, const RECT* pDst, IDirect3DTexture9* pTexture, D3DTEXTUREFILTERTYPE filter)
@@ -144,6 +144,15 @@ HRESULT AlphaBlt(IDirect3DDevice9* pD3DDev, const RECT* pSrc, const RECT* pDst, 
 	if (FAILED(pD3DDev->GetRenderState(D3DRS_DESTBLEND, &db)))
 		db = D3DBLEND_ZERO;
 
+	DWORD colorOp, colorArg1, alphaArg1;
+	if (FAILED(pD3DDev->GetTextureStageState(0, D3DTSS_COLOROP, &colorOp)))
+		colorOp = D3DTOP_MODULATE;
+	if (FAILED(pD3DDev->GetTextureStageState(0, D3DTSS_COLORARG1, &colorArg1)))
+		colorArg1 = D3DTA_TEXTURE;
+	if (FAILED(pD3DDev->GetTextureStageState(0, D3DTSS_ALPHAARG1, &alphaArg1)))
+		alphaArg1 = D3DTA_TEXTURE;
+
+	hr = pD3DDev->SetPixelShader(nullptr);
 	hr = pD3DDev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
 	hr = pD3DDev->SetRenderState(D3DRS_LIGHTING, FALSE);
 	hr = pD3DDev->SetRenderState(D3DRS_ZENABLE, FALSE);
@@ -167,11 +176,15 @@ HRESULT AlphaBlt(IDirect3DDevice9* pD3DDev, const RECT* pSrc, const RECT* pDst, 
 
 	pD3DDev->SetTexture(0, nullptr);
 
+	pD3DDev->SetTextureStageState(0, D3DTSS_COLOROP, colorOp);
+	pD3DDev->SetTextureStageState(0, D3DTSS_COLORARG1, colorArg1);
+	pD3DDev->SetTextureStageState(0, D3DTSS_ALPHAARG1, alphaArg1);
+
 	pD3DDev->SetRenderState(D3DRS_ALPHABLENDENABLE, abe);
 	pD3DDev->SetRenderState(D3DRS_SRCBLEND, sb);
 	pD3DDev->SetRenderState(D3DRS_DESTBLEND, db);
 
-	return S_OK;
+	return hr;
 }
 
 bool g_bInitVP = false;
@@ -693,6 +706,7 @@ void CDX9VideoProcessor::ReleaseVP()
 	DLog(L"CDX9VideoProcessor::ReleaseVP()");
 
 	m_pFilter->ResetStreamingTimes2();
+	m_pFilter->m_bValidBuffer = false;
 	m_RenderStats.Reset();
 
 	m_DXVA2VP.ReleaseVideoProcessor();
@@ -706,6 +720,8 @@ void CDX9VideoProcessor::ReleaseVP()
 	}
 
 	m_TexSrcVideo.Release();
+	m_pPSConvertColor.Release();
+	m_pPSConvertColorDeint.Release();
 	m_TexConvertOutput.Release();
 	ReleaseHdrMeasure();
 	m_TexResize.Release();
@@ -739,8 +755,6 @@ void CDX9VideoProcessor::ReleaseDevice()
 	ClearPreScaleShaders();
 	ClearPostScaleShaders();
 	m_pPSCorrection.Release();
-	m_pPSConvertColor.Release();
-	m_pPSConvertColorDeint.Release();
 
 	m_pPS_PQtoSDR.Release();
 
@@ -815,11 +829,9 @@ HRESULT CDX9VideoProcessor::InitializeTexVP(const FmtConvParams_t& params, const
 	HRESULT hr = m_TexSrcVideo.CreateEx(m_pD3DDevEx, d3dformat, params.pDX9Planes, width, height, D3DUSAGE_DYNAMIC);
 	if (FAILED(hr)) {
 		DLog(L"CDX9VideoProcessor::InitializeTexVP() : failed m_TexSrcVideo.Create()");
+		ReleaseVP();
 		return hr;
 	}
-
-	// fill the surface in black, to avoid the "green screen"
-	m_pD3DDevEx->ColorFill(m_TexSrcVideo.pSurface, nullptr, D3DCOLOR_XYUV(0, 128, 128));
 
 	m_srcWidth       = width;
 	m_srcHeight      = height;
@@ -831,6 +843,10 @@ HRESULT CDX9VideoProcessor::InitializeTexVP(const FmtConvParams_t& params, const
 	SetDefaultDXVA2ProcAmpRanges(m_DXVA2ProcAmpRanges);
 
 	hr = UpdateConvertColorShader();
+	if (FAILED(hr) || !m_pPSConvertColor) {
+		ReleaseVP();
+		return FAILED(hr) ? hr : E_FAIL;
+	}
 
 	DLog(L"CDX9VideoProcessor::InitializeTexVP() completed successfully");
 
@@ -1115,7 +1131,7 @@ BOOL CDX9VideoProcessor::InitMediaType(const CMediaType* pmt)
 {
 	DLog(L"CDX9VideoProcessor::InitMediaType()");
 
-	if (!VerifyMediaType(pmt)) {
+	if (!m_pD3DDevEx || !VerifyMediaType(pmt)) {
 		return FALSE;
 	}
 
@@ -1153,7 +1169,6 @@ BOOL CDX9VideoProcessor::InitMediaType(const CMediaType* pmt)
 	}
 
 	m_pFilter->m_FrameStats.SetStartFrameDuration(m_rtAvgTimePerFrame);
-	m_pFilter->m_bValidBuffer = false;
 
 	UINT biWidth  = pBIH->biWidth;
 	UINT biHeight = labs(pBIH->biHeight);
@@ -1190,11 +1205,19 @@ BOOL CDX9VideoProcessor::InitMediaType(const CMediaType* pmt)
 		}
 	}
 
-	if (m_srcRect.IsRectNull()) {
+	if (m_srcRect.IsRectEmpty()) {
 		m_srcRect.SetRect(0, 0, origW, origH);
+	} else {
+		m_srcRect.IntersectRect(m_srcRect, CRect(0, 0, origW, origH));
+		if (m_srcRect.IsRectEmpty()) {
+			m_srcRect.SetRect(0, 0, origW, origH);
+		}
 	}
 	m_srcRectWidth  = m_srcRect.Width();
 	m_srcRectHeight = m_srcRect.Height();
+	if (!m_srcRectWidth || !m_srcRectHeight) {
+		return FALSE;
+	}
 
 	m_srcExFmt = SpecifyExtendedFormat(m_decExFmt, FmtParams, m_srcRectWidth, m_srcRectHeight);
 
@@ -1233,8 +1256,6 @@ BOOL CDX9VideoProcessor::InitMediaType(const CMediaType* pmt)
 	UpdateDownscalingShaders();
 
 	m_pPSCorrection.Release();
-	m_pPSConvertColor.Release();
-	m_pPSConvertColorDeint.Release();
 	m_PSConvColorData.bEnable = false;
 	m_bSdrMeasureActive = false;
 
@@ -1298,6 +1319,10 @@ BOOL CDX9VideoProcessor::InitMediaType(const CMediaType* pmt)
 		UpdatePostScaleTexures();
 		UpdateStatsStatic();
 
+		// A settings or device rebuild can reuse the same stream and its HDR10 metadata.
+		if (*pmt != m_pFilter->m_inputMT) {
+			ResetStreamMetadata();
+		}
 		m_pFilter->m_inputMT = *pmt;
 
 		return TRUE;
@@ -1367,6 +1392,12 @@ HRESULT CDX9VideoProcessor::ProcessSample(IMediaSample* pSample)
 
 HRESULT CDX9VideoProcessor::CopySample(IMediaSample* pSample)
 {
+	// Retry the negotiated type after a failed surface resize or VP rebuild.
+	if (m_srcDXVA2Format == D3DFMT_UNKNOWN
+			&& (!m_pFilter->m_inputMT.IsValid() || !InitMediaType(&m_pFilter->m_inputMT))) {
+		return E_FAIL;
+	}
+
 	uint64_t tick = GetPreciseTick();
 
 	// Get frame type
@@ -1393,33 +1424,31 @@ HRESULT CDX9VideoProcessor::CopySample(IMediaSample* pSample)
 	bool updateStats = false;
 
 	if (CComQIPtr<IMediaSideData> pMediaSideData = pSample) {
-		if (m_bSdrToneMapping) {
-			// the curve is built from this.  Direct3D 11 reads the same two for its own peak
-			size_t hdrSize = 0;
-			MediaSideDataHDR* hdr = nullptr;
-			if (SUCCEEDED(pMediaSideData->GetSideData(IID_MediaSideDataHDR, (const BYTE**)&hdr, &hdrSize))
-					&& hdrSize == sizeof(MediaSideDataHDR) && hdr->max_display_mastering_luminance > 0.) {
-				m_fSdrMetaMaxMasteringNits = static_cast<float>(hdr->max_display_mastering_luminance);
-			}
-			MediaSideDataHDRContentLightLevel* hdrCLL = nullptr;
-			hdrSize = 0;
-			if (SUCCEEDED(pMediaSideData->GetSideData(IID_MediaSideDataHDRContentLightLevel, (const BYTE**)&hdrCLL, &hdrSize))
-					&& hdrSize == sizeof(MediaSideDataHDRContentLightLevel)) {
-				m_fSdrMetaMaxCLL = static_cast<float>(hdrCLL->MaxCLL);
-			}
+		// Always capture HDR10 metadata so enabling tone mapping mid-stream sees it.
+		size_t hdrSize = 0;
+		MediaSideDataHDR* hdr = nullptr;
+		if (SUCCEEDED(pMediaSideData->GetSideData(IID_MediaSideDataHDR, (const BYTE**)&hdr, &hdrSize))
+				&& hdrSize == sizeof(MediaSideDataHDR) && hdr->max_display_mastering_luminance > 0.) {
+			m_fSdrMetaMaxMasteringNits = static_cast<float>(hdr->max_display_mastering_luminance);
+		}
+		MediaSideDataHDRContentLightLevel* hdrCLL = nullptr;
+		hdrSize = 0;
+		if (SUCCEEDED(pMediaSideData->GetSideData(IID_MediaSideDataHDRContentLightLevel, (const BYTE**)&hdrCLL, &hdrSize))
+				&& hdrSize == sizeof(MediaSideDataHDRContentLightLevel)) {
+			m_fSdrMetaMaxCLL = static_cast<float>(hdrCLL->MaxCLL);
 		}
 
 		size_t size = 0;
 		MediaSideData3DOffset* offset = nullptr;
-		hr = pMediaSideData->GetSideData(IID_MediaSideData3DOffset, (const BYTE**)&offset, &size);
-		if (SUCCEEDED(hr) && size == sizeof(MediaSideData3DOffset) && offset->offset_count > 0 && offset->offset[0]) {
+		HRESULT hrSide = pMediaSideData->GetSideData(IID_MediaSideData3DOffset, (const BYTE**)&offset, &size);
+		if (SUCCEEDED(hrSide) && size == sizeof(MediaSideData3DOffset) && offset->offset_count > 0 && offset->offset[0]) {
 			m_nStereoSubtitlesOffsetInPixels = offset->offset[0];
 		}
 
 		if (m_srcParams.CSType == CS_YUV && (m_bHdrPreferDoVi || !SourceIsHDR10orHLG())) {
 			MediaSideDataDOVIMetadata* pDOVIMetadata = nullptr;
-			hr = pMediaSideData->GetSideData(IID_MediaSideDataDOVIMetadataV2, (const BYTE**)&pDOVIMetadata, &size);
-			if (SUCCEEDED(hr) && size == sizeof(MediaSideDataDOVIMetadata) && CheckDoviMetadata(pDOVIMetadata, 0)) {
+			hrSide = pMediaSideData->GetSideData(IID_MediaSideDataDOVIMetadataV2, (const BYTE**)&pDOVIMetadata, &size);
+			if (SUCCEEDED(hrSide) && size == sizeof(MediaSideDataDOVIMetadata) && CheckDoviMetadata(pDOVIMetadata, 0)) {
 				const bool bYCCtoRGBChanged = !m_PSConvColorData.bEnable ||
 					(memcmp(
 						&m_Dovi.msd.ColorMetadata.ycc_to_rgb_matrix,
@@ -1444,7 +1473,9 @@ HRESULT CDX9VideoProcessor::CopySample(IMediaSample* pSample)
 				m_Dovi.bValid = true;
 
 				if (m_DXVA2VP.IsReady()) {
-					InitMediaType(&m_pFilter->m_inputMT);
+					if (!InitMediaType(&m_pFilter->m_inputMT)) {
+						return E_FAIL;
+					}
 				}
 				else if (updateStats) {
 					UpdateStatsStatic();
@@ -1472,7 +1503,8 @@ HRESULT CDX9VideoProcessor::CopySample(IMediaSample* pSample)
 		}
 
 		CComPtr<IDirect3DSurface9> pSurface;
-		if (SUCCEEDED(pService->GetService(MR_BUFFER_SERVICE, IID_PPV_ARGS(&pSurface)))) {
+		hr = pService->GetService(MR_BUFFER_SERVICE, IID_PPV_ARGS(&pSurface));
+		if (SUCCEEDED(hr)) {
 			D3DSURFACE_DESC desc;
 			hr = pSurface->GetDesc(&desc);
 			if (FAILED(hr) || desc.Format != m_srcDXVA2Format) {
@@ -1493,7 +1525,7 @@ HRESULT CDX9VideoProcessor::CopySample(IMediaSample* pSample)
 			}
 
 			if (m_DXVA2VP.IsReady()) {
-				m_DXVA2VP.AddMediaSampleAndSurface(pSample, pSurface, m_pFilter->m_FrameStats.GetFrames(), m_CurrentSampleFmt);
+				hr = m_DXVA2VP.AddMediaSampleAndSurface(pSample, pSurface, m_pFilter->m_FrameStats.GetFrames(), m_CurrentSampleFmt);
 			}
 			else if (m_TexSrcVideo.Plane2.pSurface) {
 				D3DLOCKED_RECT lr_src;
@@ -1505,13 +1537,21 @@ HRESULT CDX9VideoProcessor::CopySample(IMediaSample* pSample)
 						m_pCopyGpuFn(m_srcHeight, (BYTE*)lr.pBits, lr.Pitch, (const BYTE*)lr_src.pBits, lr_src.Pitch);
 						hr = m_TexSrcVideo.pSurface->UnlockRect();
 					}
-					hr = m_TexSrcVideo.Plane2.pSurface->LockRect(&lr, nullptr, D3DLOCK_DISCARD|D3DLOCK_NOSYSLOCK);
-					if (S_OK == hr) {
-						m_pCopyGpuFn(m_srcHeight/m_srcParams.pDX9Planes->div_chroma_h, (BYTE*)lr.pBits, lr.Pitch, (const BYTE*)lr_src.pBits + lr_src.Pitch * m_srcHeight, lr_src.Pitch);
-						hr = m_TexSrcVideo.Plane2.pSurface->UnlockRect();
+					if (SUCCEEDED(hr)) {
+						hr = m_TexSrcVideo.Plane2.pSurface->LockRect(&lr, nullptr, D3DLOCK_DISCARD|D3DLOCK_NOSYSLOCK);
+						if (S_OK == hr) {
+							m_pCopyGpuFn(m_srcHeight/m_srcParams.pDX9Planes->div_chroma_h, (BYTE*)lr.pBits, lr.Pitch, (const BYTE*)lr_src.pBits + lr_src.Pitch * m_srcHeight, lr_src.Pitch);
+							hr = m_TexSrcVideo.Plane2.pSurface->UnlockRect();
+						}
 					}
-					hr = pSurface->UnlockRect();
+					const HRESULT hrUnlock = pSurface->UnlockRect();
+					if (SUCCEEDED(hr)) {
+						hr = hrUnlock;
+					}
 				}
+			}
+			else {
+				hr = E_FAIL;
 			}
 		}
 	}
@@ -1544,29 +1584,19 @@ HRESULT CDX9VideoProcessor::CopySample(IMediaSample* pSample)
 				}
 			} else {
 				if (m_TexSrcVideo.Plane2.pSurface) {
-					hr = m_TexSrcVideo.pSurface->LockRect(&lr, nullptr, D3DLOCK_DISCARD|D3DLOCK_NOSYSLOCK);
-					if (S_OK == hr) {
-						m_pCopyPlaneFn(m_srcHeight, (BYTE*)lr.pBits, lr.Pitch, data, m_srcPitch);
-						hr = m_TexSrcVideo.pSurface->UnlockRect();
-
-						hr = m_TexSrcVideo.Plane2.pSurface->LockRect(&lr, nullptr, D3DLOCK_DISCARD|D3DLOCK_NOSYSLOCK);
-						if (S_OK == hr) {
-							const UINT cromaH = m_srcHeight / m_srcParams.pDX9Planes->div_chroma_h;
-							const UINT cromaPitch = (m_TexSrcVideo.Plane3.pSurface) ? m_srcPitch / m_srcParams.pDX9Planes->div_chroma_w : m_srcPitch;
-							data += m_srcPitch * m_srcHeight;
-							m_pCopyPlaneFn(cromaH, (BYTE*)lr.pBits, lr.Pitch, data, cromaPitch);
-							hr = m_TexSrcVideo.Plane2.pSurface->UnlockRect();
-
-							if (m_TexSrcVideo.Plane3.pSurface) {
-								hr = m_TexSrcVideo.Plane3.pSurface->LockRect(&lr, nullptr, D3DLOCK_DISCARD | D3DLOCK_NOSYSLOCK);
-								if (S_OK == hr) {
-									data += cromaPitch * cromaH;
-									m_pCopyPlaneFn(cromaH, (BYTE*)lr.pBits, lr.Pitch, data, cromaPitch);
-									hr = m_TexSrcVideo.Plane3.pSurface->UnlockRect();
-								}
+					IDirect3DSurface9* surfaces[] = {
+						m_TexSrcVideo.pSurface, m_TexSrcVideo.Plane2.pSurface, m_TexSrcVideo.Plane3.pSurface
+					};
+					hr = UploadDX9Planes(*m_srcParams.pDX9Planes, data, m_srcHeight, m_srcPitch,
+						[&](UINT plane, const BYTE* src, UINT lines, UINT pitch) -> HRESULT {
+							auto surface = surfaces[plane];
+							const HRESULT lock = surface->LockRect(&lr, nullptr, D3DLOCK_DISCARD | D3DLOCK_NOSYSLOCK);
+							if (lock != S_OK) {
+								return lock;
 							}
-						}
-					}
+							m_pCopyPlaneFn(lines, (BYTE*)lr.pBits, lr.Pitch, src, pitch);
+							return surface->UnlockRect();
+						});
 				}
 				else {
 					hr = m_TexSrcVideo.pSurface->LockRect(&lr, nullptr, D3DLOCK_DISCARD|D3DLOCK_NOSYSLOCK);
@@ -1577,6 +1607,9 @@ HRESULT CDX9VideoProcessor::CopySample(IMediaSample* pSample)
 					}
 				}
 			}
+		}
+		else {
+			hr = E_FAIL;
 		}
 	}
 
@@ -2102,7 +2135,11 @@ void CDX9VideoProcessor::Configure(const Settings_t& config)
 	// apply new settings
 
 	if (changeWindow) {
-		EXECUTE_ASSERT(S_OK == m_pFilter->Init(true));
+		if (FAILED(m_pFilter->Init(true))) {
+			return;
+		}
+	}
+	if (!m_pD3DDevEx) {
 		return;
 	}
 
@@ -2111,6 +2148,10 @@ void CDX9VideoProcessor::Configure(const Settings_t& config)
 	}
 	if (changeVP) {
 		InitMediaType(&m_pFilter->m_inputMT);
+		if (changeResizeStats) {
+			UpdateStatsByWindow();
+			UpdateStatsByDisplay();
+		}
 		return; // need some test
 	}
 
@@ -2168,6 +2209,12 @@ void CDX9VideoProcessor::SetStereo3dTransform(int value)
 	if (m_pD3DDevEx) {
 		UpdatePostScaleTexures();
 	}
+}
+
+void CDX9VideoProcessor::ResetStreamMetadata()
+{
+	m_fSdrMetaMaxCLL = 0.0f;
+	m_fSdrMetaMaxMasteringNits = 0.0f;
 }
 
 void CDX9VideoProcessor::Flush()

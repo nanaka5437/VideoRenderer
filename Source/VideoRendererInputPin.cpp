@@ -52,6 +52,9 @@ HRESULT CVideoRendererInputPin::BreakConnect()
 	if (SUCCEEDED(hr)) {
 		m_pCustomAllocator.Release();
 		m_pNewMT.reset();
+		if (m_pBaseRenderer->m_VideoProcessor) {
+			m_pBaseRenderer->m_VideoProcessor->ResetStreamMetadata();
+		}
 	}
 	return hr;
 }
