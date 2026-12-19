@@ -177,6 +177,8 @@
     <ClInclude Include="Utils\StringUtil.h" />
     <ClInclude Include="Utils\Util.h" />
     <ClInclude Include="VideoProcessor.h" />
+    <ClInclude Include="RendererHook.h" />
+    <ClInclude Include="RendererWindowHooks.h" />
     <ClInclude Include="VideoRenderer.h" />
     <ClInclude Include="VideoRendererInputPin.h" />
   </ItemGroup>

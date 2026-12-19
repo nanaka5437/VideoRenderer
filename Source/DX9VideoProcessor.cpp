@@ -23,7 +23,6 @@
 #include <mfidl.h>
 #include <Mferror.h>
 #include <dwmapi.h>
-#include <mutex>
 #include "Times.h"
 #include "resource.h"
 #include "VideoRenderer.h"
@@ -31,7 +30,7 @@
 #include "DX9VideoProcessor.h"
 #include "Utils/CPUInfo.h"
 
-#include "../external/minhook/include/MinHook.h"
+#include "RendererWindowHooks.h"
 
 static const ScalingShaderResId s_Upscaling9ResIDs[UPSCALE_COUNT] = {
 	{0,                           0,                           L"Nearest-neighbor"  },
@@ -175,167 +174,58 @@ HRESULT AlphaBlt(IDirect3DDevice9* pD3DDev, const RECT* pSrc, const RECT* pDst, 
 	return S_OK;
 }
 
-std::atomic<DWORD> g_dwInitVPThreadId = 0;
-
-static bool IsInitVPThread()
-{
-	const DWORD tid = g_dwInitVPThreadId.load(std::memory_order_relaxed);
-	return tid != 0 && tid == GetCurrentThreadId();
-}
-
 struct ScopedInitVPThread {
 	DWORD prevThreadId;
 	ScopedInitVPThread()
-		: prevThreadId(g_dwInitVPThreadId.exchange(GetCurrentThreadId(), std::memory_order_acq_rel))
+		: prevThreadId(RendererWindowHooks::initThread.exchange(GetCurrentThreadId(), std::memory_order_acq_rel))
 	{
 	}
 	~ScopedInitVPThread()
 	{
-		g_dwInitVPThreadId.store(prevThreadId, std::memory_order_release);
+		RendererWindowHooks::initThread.store(prevThreadId, std::memory_order_release);
 	}
 	void Release()
 	{
-		g_dwInitVPThreadId.store(prevThreadId, std::memory_order_release);
+		RendererWindowHooks::initThread.store(prevThreadId, std::memory_order_release);
 	}
 };
 
-typedef BOOL(WINAPI* pSystemParametersInfoA)(
-	_In_ UINT uiAction,
-	_In_ UINT uiParam,
-	_Pre_maybenull_ _Post_valid_ PVOID pvParam,
-	_In_ UINT fWinIni);
+static RendererHook systemParameters(&SystemParametersInfoA);
+static RendererHook showWindow(&ShowWindow);
 
-pSystemParametersInfoA pOrigSystemParametersInfoA = nullptr;
-static BOOL WINAPI pNewSystemParametersInfoA(
-	_In_ UINT uiAction,
-	_In_ UINT uiParam,
-	_Pre_maybenull_ _Post_valid_ PVOID pvParam,
-	_In_ UINT fWinIni)
+static BOOL WINAPI OnSystemParametersInfoA(UINT action, UINT param, PVOID data, UINT flags)
 {
-	if (IsInitVPThread()) {
-		DLog(L"Blocking call SystemParametersInfoA({:#06x},..) function during initialization VP", uiAction);
+	decltype(systemParameters)::Call call(systemParameters);
+	if (RendererWindowHooks::IsInitVPThread()) {
+		DLog(L"Blocking SystemParametersInfoA({:#06x},..) during VP initialization", action);
 		return FALSE;
 	}
-	return pOrigSystemParametersInfoA(uiAction, uiParam, pvParam, fWinIni);
+	return call.Original()(action, param, data, flags);
 }
 
-typedef LONG(WINAPI* pSetWindowLongA)(
-	_In_ HWND hWnd,
-	_In_ int nIndex,
-	_In_ LONG dwNewLong);
-
-pSetWindowLongA pOrigSetWindowLongA = nullptr;
-static LONG WINAPI pNewSetWindowLongA(
-	_In_ HWND hWnd,
-	_In_ int nIndex,
-	_In_ LONG dwNewLong)
+static BOOL WINAPI OnShowWindow(HWND hwnd, int cmd)
 {
-	if (IsInitVPThread()) {
-		DLog(L"Blocking call SetWindowLongA() function during initialization VP");
-		return 0L;
-	}
-	return pOrigSetWindowLongA(hWnd, nIndex, dwNewLong);
-}
-
-typedef BOOL(WINAPI* pSetWindowPos)(
-	_In_ HWND hWnd,
-	_In_opt_ HWND hWndInsertAfter,
-	_In_ int X,
-	_In_ int Y,
-	_In_ int cx,
-	_In_ int cy,
-	_In_ UINT uFlags);
-
-pSetWindowPos pOrigSetWindowPos = nullptr;
-static BOOL WINAPI pNewSetWindowPos(
-	_In_ HWND hWnd,
-	_In_opt_ HWND hWndInsertAfter,
-	_In_ int X,
-	_In_ int Y,
-	_In_ int cx,
-	_In_ int cy,
-	_In_ UINT uFlags)
-{
-	if (IsInitVPThread()) {
-		DLog(L"call SetWindowPos() function during initialization VP");
-		uFlags |= SWP_ASYNCWINDOWPOS;
-	}
-	return pOrigSetWindowPos(hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags);
-}
-
-typedef BOOL(WINAPI* pShowWindow)(
-	_In_ HWND hWnd,
-	_In_ int nCmdShow);
-
-pShowWindow pOrigShowWindow = nullptr;
-static BOOL WINAPI pNewShowWindow(
-	_In_ HWND hWnd,
-	_In_ int nCmdShow)
-{
-	if (IsInitVPThread()) {
-		DLog(L"Blocking call ShowWindow() function during initialization VP");
+	decltype(showWindow)::Call call(showWindow);
+	if (RendererWindowHooks::IsInitVPThread()) {
+		DLog(L"Blocking ShowWindow during VP initialization");
 		return FALSE;
 	}
-	return pOrigShowWindow(hWnd, nCmdShow);
+	return call.Original()(hwnd, cmd);
 }
-
-template <typename T>
-inline bool HookFunc(T pTargetFunction, T* ppOriginalFunction, PVOID pHookFunction)
-{
-	T orig = nullptr;
-	if (MH_CreateHook(reinterpret_cast<LPVOID>(pTargetFunction), pHookFunction, reinterpret_cast<LPVOID*>(&orig)) == MH_OK) {
-		*ppOriginalFunction = orig;
-		if (MH_EnableHook(reinterpret_cast<LPVOID>(pTargetFunction)) == MH_OK) {
-			return true;
-		}
-		MH_RemoveHook(reinterpret_cast<LPVOID>(pTargetFunction));
-		*ppOriginalFunction = nullptr;
-	}
-	return false;
-}
-
-static std::mutex g_dx9HookMutex;
-static int g_dx9HookRefCount = 0;
 
 static void AcquireDX9Hooks()
 {
-	std::lock_guard<std::mutex> lock(g_dx9HookMutex);
-	if (g_dx9HookRefCount++ == 0) {
-		auto ret = HookFunc(SystemParametersInfoA, &pOrigSystemParametersInfoA, pNewSystemParametersInfoA);
-		DLogIf(!ret, L"CDX9VideoProcessor::InitInternal() : hook for SystemParametersInfoA() fail");
-
-		ret = HookFunc(SetWindowLongA, &pOrigSetWindowLongA, pNewSetWindowLongA);
-		DLogIf(!ret, L"CDX9VideoProcessor::InitInternal() : hook for SetWindowLongA() fail");
-
-		ret = HookFunc(SetWindowPos, &pOrigSetWindowPos, pNewSetWindowPos);
-		DLogIf(!ret, L"CDX9VideoProcessor::InitInternal() : hook for SetWindowPos() fail");
-
-		ret = HookFunc(ShowWindow, &pOrigShowWindow, pNewShowWindow);
-		DLogIf(!ret, L"CDX9VideoProcessor::InitInternal() : hook for ShowWindow() fail");
-	}
+	RendererWindowHooks::Acquire();
+	const bool params = systemParameters.Acquire(OnSystemParametersInfoA);
+	const bool show = showWindow.Acquire(OnShowWindow);
+	DLogIf(!params || !show, L"Failed to install DX9 window hooks");
 }
 
 static void ReleaseDX9Hooks()
 {
-	std::lock_guard<std::mutex> lock(g_dx9HookMutex);
-	if (g_dx9HookRefCount > 0 && --g_dx9HookRefCount == 0) {
-		if (pOrigSystemParametersInfoA) {
-			MH_RemoveHook(SystemParametersInfoA);
-			pOrigSystemParametersInfoA = nullptr;
-		}
-		if (pOrigSetWindowLongA) {
-			MH_RemoveHook(SetWindowLongA);
-			pOrigSetWindowLongA = nullptr;
-		}
-		if (pOrigSetWindowPos) {
-			MH_RemoveHook(SetWindowPos);
-			pOrigSetWindowPos = nullptr;
-		}
-		if (pOrigShowWindow) {
-			MH_RemoveHook(ShowWindow);
-			pOrigShowWindow = nullptr;
-		}
-	}
+	RendererWindowHooks::Release();
+	systemParameters.Release();
+	showWindow.Release();
 }
 
 // CDX9VideoProcessor
