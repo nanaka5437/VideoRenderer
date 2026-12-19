@@ -1,21 +1,38 @@
 #pragma once
 
 #include <atomic>
+#include <utility>
 #include "RendererHook.h"
 #include "Utils/Util.h"
 
 // Both backends use the same user32 entry points. A new backend may start
 // while the previous backend still has a callback in flight.
 namespace RendererWindowHooks {
-	inline std::atomic<DWORD> initThread = 0;
 	inline std::atomic_bool presenting = false;
 	inline std::atomic_bool creatingSwapChain = false;
 	inline std::atomic<HWND> window = nullptr;
 
+	// Every Direct3D 9 renderer creates its device on a thread of its own, and two of them
+	// can do so at the same time. A record per thread keeps them apart.
+	inline thread_local bool initializingVP = false;
+
 	inline bool IsInitVPThread()
 	{
-		return initThread.load(std::memory_order_relaxed) == GetCurrentThreadId();
+		return initializingVP;
 	}
+
+	// Marks the current thread. The scopes may be nested, and Release() ends one early.
+	class ScopedInitVPThread
+	{
+		const bool previous = std::exchange(initializingVP, true);
+
+	public:
+		ScopedInitVPThread() = default;
+		ScopedInitVPThread(const ScopedInitVPThread&) = delete;
+		ScopedInitVPThread& operator=(const ScopedInitVPThread&) = delete;
+		~ScopedInitVPThread() { Release(); }
+		void Release() { initializingVP = previous; }
+	};
 
 	inline RendererHook position(&SetWindowPos);
 	inline RendererHook windowLong(&SetWindowLongA);

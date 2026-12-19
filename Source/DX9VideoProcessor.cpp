@@ -174,22 +174,6 @@ HRESULT AlphaBlt(IDirect3DDevice9* pD3DDev, const RECT* pSrc, const RECT* pDst, 
 	return S_OK;
 }
 
-struct ScopedInitVPThread {
-	DWORD prevThreadId;
-	ScopedInitVPThread()
-		: prevThreadId(RendererWindowHooks::initThread.exchange(GetCurrentThreadId(), std::memory_order_acq_rel))
-	{
-	}
-	~ScopedInitVPThread()
-	{
-		RendererWindowHooks::initThread.store(prevThreadId, std::memory_order_release);
-	}
-	void Release()
-	{
-		RendererWindowHooks::initThread.store(prevThreadId, std::memory_order_release);
-	}
-};
-
 static RendererHook systemParameters(&SystemParametersInfoA);
 static RendererHook showWindow(&ShowWindow);
 
@@ -349,7 +333,7 @@ HRESULT CDX9VideoProcessor::InitInternal(bool bFullCreate, bool* pChangeDevice)
 		m_bHooksInstalled = true;
 	}
 
-	ScopedInitVPThread initVpGuard;
+	RendererWindowHooks::ScopedInitVPThread initVpGuard;
 
 	const UINT currentAdapter = GetAdapter(m_hWnd, m_pD3DEx);
 	bool bTryToReset = !bFullCreate && (currentAdapter == m_nCurrentAdapter) && m_pD3DDevEx;
@@ -569,7 +553,7 @@ HRESULT CDX9VideoProcessor::ResetInternal()
 	DLog(L"CDX9VideoProcessor::ResetInternal()");
 	HRESULT hr = S_OK;
 
-	ScopedInitVPThread initVpGuard;
+	RendererWindowHooks::ScopedInitVPThread initVpGuard;
 
 	if (m_pFilter->m_bExclusiveScreen) {
 		ZeroMemory(&m_DisplayMode, sizeof(D3DDISPLAYMODEEX));

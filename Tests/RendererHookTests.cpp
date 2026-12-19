@@ -1,6 +1,6 @@
 #include "stdafx.h"
 #include <thread>
-#include "RendererHook.h"
+#include "RendererWindowHooks.h"
 #include "TestFramework.h"
 
 namespace {
@@ -69,4 +69,46 @@ TEST(RendererHook_release_during_dispatch)
 	CHECK(result == 116);
 	CHECK(error == ERROR_INVALID_HANDLE);
 	CHECK(MH_RemoveHook(LocalTarget) == MH_ERROR_NOT_CREATED);
+}
+
+TEST(RendererWindowHooks_overlapping_initialization)
+{
+	using namespace RendererWindowHooks;
+	const HANDLE started = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	const HANDLE proceed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	REQUIRE(started && proceed);
+
+	bool during = false, after = true;
+	std::thread other([&] {
+		{
+			ScopedInitVPThread scope;
+			SetEvent(started);
+			WaitForSingleObject(proceed, 5000);
+			during = IsInitVPThread();
+		}
+		after = IsInitVPThread();
+	});
+	CHECK(WaitForSingleObject(started, 5000) == WAIT_OBJECT_0);
+	CHECK(!IsInitVPThread());
+	{
+		ScopedInitVPThread scope;
+		CHECK(IsInitVPThread());
+		// the other renderer finishes first
+		SetEvent(proceed);
+		other.join();
+		CHECK(during && !after);
+		CHECK(IsInitVPThread());
+		{
+			// a reset that has to create the device again
+			ScopedInitVPThread nested;
+			nested.Release();
+			CHECK(IsInitVPThread());
+		}
+		CHECK(IsInitVPThread());
+		scope.Release();
+		CHECK(!IsInitVPThread());
+	}
+	CHECK(!IsInitVPThread());
+	CloseHandle(started);
+	CloseHandle(proceed);
 }
