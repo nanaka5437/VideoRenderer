@@ -41,7 +41,10 @@ CXySubPicQueueNoThread::~CXySubPicQueueNoThread()
 
 STDMETHODIMP CXySubPicQueueNoThread::Invalidate(REFERENCE_TIME rtInvalidate)
 {
-	m_llSubId = 0;
+	{
+		CAutoLock cAutoLock(&m_csLock);
+		m_llSubId = 0;
+	}
 	return __super::Invalidate(rtInvalidate);
 }
 
@@ -60,10 +63,12 @@ STDMETHODIMP_(bool) CXySubPicQueueNoThread::LookupSubPic(REFERENCE_TIME rtNow, b
 	GetSubPicProvider(&pSubPicProvider);
 	CComQIPtr<IXyCompatProvider> pXySubPicProvider(pSubPicProvider);
 
+	ULONGLONG lastSubId = 0;
 	{
 		CAutoLock cAutoLock(&m_csLock);
 
 		pSubPic = m_pSubPic;
+		lastSubId = m_llSubId;
 	}
 
 	if (pXySubPicProvider) {
@@ -109,7 +114,7 @@ STDMETHODIMP_(bool) CXySubPicQueueNoThread::LookupSubPic(REFERENCE_TIME rtNow, b
 					pSubPic = m_pSubPic;
 				}
 
-				if (!bAllocSubPic && m_llSubId == id) { // same subtitle as last time
+				if (!bAllocSubPic && lastSubId == id) { // same subtitle as last time
 					pSubPic->SetStop(rtStop);
 					ppSubPic = pSubPic;
 				}
@@ -124,11 +129,13 @@ STDMETHODIMP_(bool) CXySubPicQueueNoThread::LookupSubPic(REFERENCE_TIME rtNow, b
 					}
 					if (SUCCEEDED(hr)) {
 						ppSubPic = pSubPic;
+						CAutoLock cAutoLock(&m_csLock);
 						m_llSubId = id;
 					}
 				}
 				else if (SUCCEEDED(RenderTo(pSubPic, rtStart, rtStop, fps, true))) {
 					ppSubPic = pSubPic;
+					CAutoLock cAutoLock(&m_csLock);
 					m_llSubId = id;
 				}
 
