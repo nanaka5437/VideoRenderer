@@ -81,7 +81,6 @@ class CVideoProcessor
 	, public IMFVideoMixerBitmap
 {
 protected:
-	long m_nRefCount = 1;
 	CMpcVideoRenderer* m_pFilter = nullptr;
 
 	// Settings

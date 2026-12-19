@@ -955,6 +955,11 @@ STDMETHODIMP CMpcVideoRenderer::QuerySupported(REFGUID PropSet, ULONG Id, ULONG*
 // IMFGetService
 STDMETHODIMP CMpcVideoRenderer::GetService(REFGUID guidService, REFIID riid, LPVOID *ppvObject)
 {
+	CheckPointer(ppvObject, E_POINTER);
+	if (!m_VideoProcessor) {
+		return E_NOINTERFACE;
+	}
+
 	if (guidService == MR_VIDEO_ACCELERATION_SERVICE) {
 		if (riid == IID_IDirect3DDeviceManager9 && m_VideoProcessor->GetDeviceManager9()) {
 			return m_VideoProcessor->GetDeviceManager9()->QueryInterface(riid, ppvObject);
