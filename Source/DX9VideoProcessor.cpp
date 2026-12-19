@@ -3644,7 +3644,6 @@ void CDX9VideoProcessor::UpdateSubPic()
 
 		if (pSubPicQueue) {
 			pSubPicQueue->Invalidate();
-			pSubPicQueue->SetSubPicProvider(pSubPicProvider);
 		}
 	}
 }

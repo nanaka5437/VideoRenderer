@@ -854,7 +854,7 @@ HRESULT CMpcVideoRenderer::BreakConnect()
 	HRESULT hr = CBaseVideoRenderer2::BreakConnect();
 	if (SUCCEEDED(hr)) {
 		CAutoLock cRendererLock(&m_RendererLock);
-		m_inputMT.InitMediaType();
+		m_inputMT = CMediaType();
 		m_pProposedMT.reset();
 	}
 	return hr;
