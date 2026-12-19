@@ -117,8 +117,21 @@ CFilmCadence::Upcoming CFilmCadence::Next(int fields) const
 
 // CPulldownTimes
 
+void CPulldownTimes::Reset()
+{
+	m_hasTime = false;
+	m_time    = 0;
+	m_field   = 0;
+	m_last[0] = m_last[1] = m_last[2] = 0;
+}
+
 void CPulldownTimes::Add(REFERENCE_TIME time)
 {
+	if (!m_hasTime) {
+		m_time    = time;
+		m_hasTime = true;
+		return;
+	}
 	if (time == m_time) return;
 	const REFERENCE_TIME interval = time - m_time;
 	m_time = time;
