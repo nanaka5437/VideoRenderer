@@ -4208,7 +4208,8 @@ HRESULT CDX11VideoProcessor::Reset(bool bDisplayModeChange)
 {
 	DLog(L"CDX11VideoProcessor::Reset({})", bDisplayModeChange);
 
-	CAutoLock cRendererLock(&m_HDRToggleLock);
+	CAutoLock cRendererLock(&m_pFilter->m_RendererLock);
+	CAutoLock cHdrLock(&m_HDRToggleLock);
 
 	if (bDisplayModeChange) {
 		if (m_bDisplayModeChangeAfterHDRToggle) {
@@ -4228,7 +4229,6 @@ HRESULT CDX11VideoProcessor::Reset(bool bDisplayModeChange)
 				m_bHDRModeChangeOutside = true;
 
 				if (m_pFilter->m_inputMT.IsValid()) {
-					CAutoLock cRendererLock(&m_pFilter->m_RendererLock);
 					ReleaseSwapChain();
 
 					if (m_iSwapEffect == SWAPEFFECT_Discard && !displayConfig.HDREnabled()) {

@@ -729,20 +729,28 @@ void CMpcVideoRenderer::UpdateDisplayInfo()
 
 void CMpcVideoRenderer::OnDisplayModeChange(const bool bReset/* = false*/)
 {
-	if (m_bDisplayModeChanging) {
+	if (m_bDisplayModeChanging.exchange(true)) {
 		return;
 	}
 
-	m_bDisplayModeChanging = true;
+	struct DisplayModeChangeGuard {
+		std::atomic_bool& flag;
+		~DisplayModeChangeGuard() { flag = false; }
+	} guard{ m_bDisplayModeChanging };
 
-	if (bReset && !m_VideoProcessor->IsInit()) {
-		m_VideoProcessor->Reset(true);
+	if (bReset) {
+		CAutoLock cRendererLock(&m_RendererLock);
+
+		if (!m_VideoProcessor->IsInit()) {
+			m_VideoProcessor->Reset(true);
+		}
+
+		m_hMon = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
+		UpdateDisplayInfo();
+	} else {
+		m_hMon = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
+		UpdateDisplayInfo();
 	}
-
-	m_hMon = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
-	UpdateDisplayInfo();
-
-	m_bDisplayModeChanging = false;
 }
 
 void CMpcVideoRenderer::OnWindowMove()
@@ -750,14 +758,12 @@ void CMpcVideoRenderer::OnWindowMove()
 	if (GetActive()) {
 		const HMONITOR hMon = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
 		if (hMon != m_hMon) {
-			if (m_Sets.bReinitByDisplay) {
-				CAutoLock cRendererLock(&m_RendererLock);
+			CAutoLock cRendererLock(&m_RendererLock);
 
+			if (m_Sets.bReinitByDisplay) {
 				Init(true);
 			}
 			else if (m_VideoProcessor->Type() == VP_DX11) {
-				CAutoLock cRendererLock(&m_RendererLock);
-
 				m_VideoProcessor->Reset(false);
 			}
 
