@@ -947,15 +947,9 @@ float CDX11VideoProcessor::GetSdrToneMappingPeak() const
 	if (!m_bSdrToneMapping) {
 		return 0.0f;
 	}
-	const UINT maxCLL = m_hdr10.hdr10.MaxContentLightLevel
-		? m_hdr10.hdr10.MaxContentLightLevel
-		: (m_lastHdr10.bValid ? m_lastHdr10.hdr10.MaxContentLightLevel : 0);
-	const UINT maxMastering = m_hdr10.bValid
-		? m_hdr10.hdr10.MaxMasteringLuminance
-		: (m_lastHdr10.bValid ? m_lastHdr10.hdr10.MaxMasteringLuminance : 0);
 	return SdrToneMappingPeakNits(
-		static_cast<float>(maxCLL),
-		static_cast<float>(maxMastering), // in nits, as CopySample stores it
+		static_cast<float>(m_sdrLuminance.maxCLL),
+		static_cast<float>(m_sdrLuminance.mastering),
 		m_Dovi.bValid ? &m_Dovi.msd : nullptr,
 		m_iSDRDisplayNits);
 }
@@ -2099,6 +2093,11 @@ BOOL CDX11VideoProcessor::InitMediaType(const CMediaType* pmt)
 		return FALSE;
 	}
 
+	// A settings or device rebuild reuses the same stream and its metadata.
+	if (*pmt != m_pFilter->m_inputMT) {
+		ResetStreamMetadata();
+	}
+
 	ReleaseVP();
 
 	auto FmtParams = GetFmtConvParams(pmt);
@@ -2881,8 +2880,8 @@ HRESULT CDX11VideoProcessor::CopySample(IMediaSample* pSample)
 
 	m_hdr10 = {};
 	if (CComQIPtr<IMediaSideData> pMediaSideData = pSample) {
-		// m_bSdrToneMapping needs it too, and that path runs with the other two off
-		if (SourceIsHDR10orHLG() && (m_bHdrPassthrough || m_bHdrLocalToneMapping || m_bSdrToneMapping)) {
+		// Static metadata may only be sent before the user enables tone mapping.
+		if (SourceIsHDR10orHLG()) {
 			bool bUpdateSdrLuminance = false;
 			MediaSideDataHDR* hdr = nullptr;
 			size_t size = 0;
@@ -2920,8 +2919,11 @@ HRESULT CDX11VideoProcessor::CopySample(IMediaSample* pSample)
 				bUpdateSdrLuminance = true;
 			}
 
-			if (m_bSdrToneMapping && bUpdateSdrLuminance) {
-				SetShaderLuminanceParams(); // the curve is built from this
+			if (bUpdateSdrLuminance) {
+				m_sdrLuminance.Update(m_hdr10.hdr10.MaxMasteringLuminance, m_hdr10.hdr10.MaxContentLightLevel);
+				if (m_bSdrToneMapping) {
+					SetShaderLuminanceParams();
+				}
 			}
 		}
 
@@ -3328,7 +3330,7 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 		}
 
 		const DXGI_COLOR_SPACE_TYPE colorSpace = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
-		if (m_currentSwapChainColorSpace != colorSpace) {
+		if (m_currentSwapChainColorSpace != colorSpace || (!m_lastHdr10.bValid && !m_bVPUseRTXVideoHDR)) {
 			UINT colorSpaceSupport = 0;
 			if (SUCCEEDED(m_pDXGISwapChain4->CheckColorSpaceSupport(colorSpace, &colorSpaceSupport))
 					&& (colorSpaceSupport & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) == DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) {
@@ -4916,6 +4918,23 @@ void CDX11VideoProcessor::SetStereo3dTransform(int value)
 	if (m_pDevice) {
 		UpdatePostScaleTexures();
 	}
+}
+
+void CDX11VideoProcessor::ResetStreamMetadata()
+{
+	CAutoLock cRendererLock(&m_pFilter->m_RendererLock);
+
+	m_hdr10 = {};
+	m_lastHdr10 = {};
+	m_sdrLuminance = {};
+
+	m_Dovi = {};
+	m_DoviExtensionMetadata = {};
+	m_DoviMaxMasteringLuminance = m_DoviMinMasteringLuminance = 0;
+	m_DoviMaxContentLightLevel = m_DoviMaxFrameAverageLightLevel = 0;
+
+	// The shaders still belong to the old metadata. Set up the next media type even if it is the same.
+	m_pFilter->m_inputMT = CMediaType();
 }
 
 void CDX11VideoProcessor::Flush()

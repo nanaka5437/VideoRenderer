@@ -134,6 +134,20 @@ enum ColorSystem_t {
 	CS_GRAY
 };
 
+// A new mastering block supersedes the old MaxCLL even when it has no CLL block.
+struct HDR10Luminance {
+	UINT mastering = 0;
+	UINT maxCLL = 0;
+
+	void Update(UINT newMastering, UINT newMaxCLL)
+	{
+		if (newMastering) {
+			mastering = newMastering;
+		}
+		maxCLL = newMaxCLL;
+	}
+};
+
 struct DX9PlaneConfig {
 	D3DFORMAT   FmtPlane1;
 	D3DFORMAT   FmtPlane2;

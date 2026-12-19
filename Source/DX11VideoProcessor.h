@@ -26,6 +26,7 @@
 #include <strmif.h>
 #include <map>
 #include "IVideoRenderer.h"
+#include "Helper.h"
 #include "DX11Helper.h"
 #include "CnnUpscaler.h"
 #include "FrameInterpolator.h"
@@ -269,6 +270,7 @@ private:
 	};
 	HDRMetadata m_hdr10 = {};
 	HDRMetadata m_lastHdr10 = {};
+	HDR10Luminance m_sdrLuminance;
 
 	UINT m_DoviMaxMasteringLuminance = 0;
 	UINT m_DoviMinMasteringLuminance = 0;
@@ -421,6 +423,7 @@ public:
 	void SetStereo3dTransform(int value) override;
 
 	void Flush() override;
+	void ResetStreamMetadata() override;
 
 	void ClearPreScaleShaders() override;
 	void ClearPostScaleShaders() override;
