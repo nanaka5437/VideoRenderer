@@ -260,3 +260,41 @@ TEST(CopyPlaneAsIs_rows)
 		}
 	}
 }
+
+TEST(CopyFrame_DstPitchBounds)
+{
+	for (UINT w : { 1u, 7u, 33u }) {
+		const UINT srcPitch8 = (w + 4) * 8;
+		const UINT dstPitch8 = w * 8;
+		RunCopyCase({ "CopyFrameBGRA64", CopyFrameBGRA64, w, kLines, srcPitch8, dstPitch8 }, [](const BYTE*, const BYTE*) { return -1; });
+		RunCopyCase({ "CopyFrameB64A",   CopyFrameB64A,   w, kLines, srcPitch8, dstPitch8 }, [](const BYTE*, const BYTE*) { return -1; });
+
+		const UINT srcPitch4 = (w + 4) * 4;
+		const UINT dstPitch4 = w * 4;
+		RunCopyCase({ "CopyFrameY410", CopyFrameY410, w, kLines, srcPitch4, dstPitch4 }, [](const BYTE*, const BYTE*) { return -1; });
+		RunCopyCase({ "CopyFrameR10k", CopyFrameR10k, w, kLines, srcPitch4, dstPitch4 }, [](const BYTE*, const BYTE*) { return -1; });
+
+		const UINT srcPitch2 = (w + 4) * 2;
+		const UINT dstPitch2 = w * 2;
+		RunCopyCase({ "CopyPlane10to16", CopyPlane10to16, w, kLines, srcPitch2, dstPitch2 }, [w](const BYTE* s, const BYTE* d) {
+			for (UINT i = 0; i < w; i++) {
+				if (Rd16(d + i * 2) != (uint16_t)(Rd16(s + i * 2) << 6)) return (int)i;
+			}
+			return -1;
+		});
+	}
+
+	// CopyFrameYV12 with wider src_pitch than dst_pitch
+	const UINT srcPitch = 48;
+	const UINT dstPitch = 32;
+	const UINT lines = 6; // 4 luma + 2 chroma pairs
+	GuardedBuffer src(size_t(srcPitch) * lines);
+	GuardedBuffer dst(size_t(dstPitch) * lines);
+	REQUIRE(src.valid() && dst.valid());
+	FillPattern(src.data(), src.size(), 913);
+	memset(dst.data(), 0xCD, dst.size());
+	unsigned long code = 0;
+	CHECK(tf::RunGuarded([&] {
+		CopyFrameYV12(lines, dst.data(), dstPitch, src.data(), (int)srcPitch);
+	}, &code));
+}
