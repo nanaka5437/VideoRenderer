@@ -34,7 +34,7 @@ int ValueDXVA2toD3D11(const DXVA2_Fixed32 fixed, const D3D11_VIDEO_PROCESSOR_FIL
 	float value = DXVA2FixedToFloat(fixed) / range.Multiplier;
 	const float k = range.Multiplier * range.Default;
 	if (k > 1.0f) {
-		value *= range.Default;
+		value *= k;
 	}
 	const int level = std::lround(value);
 	return std::clamp(level, range.Minimum, range.Maximum);
@@ -972,7 +972,7 @@ HRESULT CD3D11VP::Process(ID3D11Texture2D* pRenderTarget, const D3D11_VIDEO_FRAM
 	StreamData.InputFrameOrField = m_nInputFrameOrField;
 	if (second) {
 		StreamData.OutputIndex = 1;
-	} else {
+	} else if (StreamData.InputFrameOrField > 0) {
 		StreamData.InputFrameOrField--;
 	}
 

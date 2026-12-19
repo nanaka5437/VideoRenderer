@@ -2478,6 +2478,15 @@ void CDX11VideoProcessor::UpdatFrameProperties()
 	m_srcLines = m_srcHeight * m_srcParams.PitchCoeff / 2;
 }
 
+// v210 packs 48 pixels into a 128-byte block. ALIGN requires a power of two.
+static constexpr LONG AlignV210Width(LONG width)
+{
+	return width > 0 && width <= LONG_MAX - LONG_MAX % 48 ? ((width - 1) / 48 + 1) * 48 : 0;
+}
+
+static_assert(AlignV210Width(1280) == 1296 && AlignV210Width(1440) == 1440);
+static_assert(AlignV210Width(LONG_MAX) == 0);
+
 BOOL CDX11VideoProcessor::GetAlignmentSize(const CMediaType& mt, SIZE& Size)
 {
 	if (VerifyMediaType(&mt)) {
@@ -2492,7 +2501,17 @@ BOOL CDX11VideoProcessor::GetAlignmentSize(const CMediaType& mt, SIZE& Size)
 		else if (FmtParams.cformat == CF_BGRA64 || FmtParams.cformat == CF_B64A) {
 			// nothing
 		}
+		else if (FmtParams.cformat == CF_v210) {
+			const LONG width = AlignV210Width(Size.cx);
+			if (!width) {
+				return FALSE;
+			}
+			Size.cx = width;
+		}
 		else {
+			if (!m_pDevice || !m_pDeviceContext) {
+				return FALSE;
+			}
 			auto pBIH = GetBIHfromVIHs(&mt);
 			if (!pBIH) {
 				return FALSE;
