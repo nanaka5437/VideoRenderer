@@ -9,6 +9,7 @@
 
 #include "stdafx.h"
 #include "Helper.h"
+#include "DX9Helper.h"
 #include "TestFramework.h"
 #include "TestEnv.h"
 
@@ -90,6 +91,31 @@ static void TestRGB24(const char* name, CopyFrameDataFn fn)
 				}
 				return -1;
 			});
+		}
+	}
+}
+
+TEST(DX9_plane_upload_stops_at_first_error)
+{
+	const BYTE frame[48] = {};
+	for (const bool planar : {false, true}) {
+		const DX9PlaneConfig planes = {D3DFMT_L8, planar ? D3DFMT_L8 : D3DFMT_A8L8,
+			planar ? D3DFMT_L8 : D3DFMT_UNKNOWN, 2, 2};
+		const UINT count = planar ? 3 : 2;
+		// The last iteration uploads all planes successfully.
+		for (UINT failAt = 0; failAt <= count; ++failAt) {
+			UINT calls = 0;
+			const HRESULT hr = UploadDX9Planes(planes, frame, 4, 8,
+				[&](UINT plane, const BYTE* src, UINT lines, UINT pitch) -> HRESULT {
+					CHECK(plane == calls);
+					++calls;
+					CHECK(src == frame + (plane == 0 ? 0 : plane == 1 ? 32 : 40));
+					CHECK(lines == (plane == 0 ? 4u : 2u));
+					CHECK(pitch == (plane && planar ? 4u : 8u));
+					return plane == failAt ? D3DERR_DEVICELOST : S_OK;
+				});
+			CHECK(hr == (failAt < count ? D3DERR_DEVICELOST : S_OK));
+			CHECK(calls == (failAt < count ? failAt + 1 : count));
 		}
 	}
 }

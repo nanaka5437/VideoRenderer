@@ -20,6 +20,27 @@
 
 #pragma once
 
+// The upload result includes UnlockRect. Never touch a later plane after a failure.
+template<class Upload>
+HRESULT UploadDX9Planes(const DX9PlaneConfig& planes, const BYTE* data, UINT height, UINT pitch, Upload upload)
+{
+	HRESULT hr = upload(0, data, height, pitch);
+	if (FAILED(hr)) {
+		return hr;
+	}
+
+	data += size_t(pitch) * height;
+	height /= planes.div_chroma_h;
+	if (planes.FmtPlane3) {
+		pitch /= planes.div_chroma_w;
+	}
+	hr = upload(1, data, height, pitch);
+	if (FAILED(hr) || !planes.FmtPlane3) {
+		return hr;
+	}
+	return upload(2, data + size_t(pitch) * height, height, pitch);
+}
+
 struct Tex_t
 {
 	CComPtr<IDirect3DTexture9> pTexture;

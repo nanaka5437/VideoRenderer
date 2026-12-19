@@ -196,6 +196,7 @@ public:
 	void SetStereo3dTransform(int value) override;
 
 	void Flush() override;
+	void ResetStreamMetadata() override;
 
 	void ClearPreScaleShaders() override;
 	void ClearPostScaleShaders() override;
