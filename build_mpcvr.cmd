@@ -77,9 +77,9 @@ IF !ERRORLEVEL! NEQ 0 EXIT /B !ERRORLEVEL!
 IF /I "%SIGN%" == "True" (
   SET FILES="%~dp0_bin\Filter_x86%SUFFIX%\%PROJECT%.ax" "%~dp0_bin\Filter_x64%SUFFIX%\%PROJECT%64.ax"
   CALL "%~dp0\sign.cmd" %%FILES%%
-  IF %ERRORLEVEL% NEQ 0 (
+  IF !ERRORLEVEL! NEQ 0 (
     CALL :SubMsg "ERROR" "Problem signing files."
-    EXIT /B %ERRORLEVEL%
+    EXIT /B !ERRORLEVEL!
   ) ELSE (
     CALL :SubMsg "INFO" "Files signed successfully."
   )
@@ -131,9 +131,12 @@ IF DEFINED SEVENZIP (
 .\Readme.md ^
 .\history.txt ^
 .\LICENSE.txt
-    IF %ERRORLEVEL% NEQ 0 CALL :SubMsg "ERROR" "Unable to create %PCKG_NAME%.zip!"
-    EXIT /B %ERRORLEVEL%
-    CALL :SubMsg "INFO" "%PCKG_NAME%.zip successfully created"
+    IF !ERRORLEVEL! NEQ 0 (
+      CALL :SubMsg "ERROR" "Unable to create %PCKG_NAME%.zip!"
+      EXIT /B !ERRORLEVEL!
+    ) ELSE (
+      CALL :SubMsg "INFO" "%PCKG_NAME%.zip successfully created"
+    )
 )
 
 TITLE Compiling %TITLE% [FINISHED]
@@ -141,7 +144,7 @@ IF /I "%Wait%" == "True" (
   TIMEOUT /T 3
 )
 ENDLOCAL
-EXIT
+EXIT /B 0
 
 :SubVSPath
 SET "PARAMS=-property installationPath -requires Microsoft.Component.MSBuild"
