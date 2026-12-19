@@ -1677,7 +1677,7 @@ HRESULT CDX9VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTim
 
 	if (m_d3dpp.SwapEffect == D3DSWAPEFFECT_DISCARD) {
 		const CRect rSrcPri(CPoint(0, 0), windowSize);
-		const CRect rDstPri(m_windowRect);
+		const CRect rDstPri(CPoint(0, 0), windowSize);
 		hr = m_pD3DDevEx->PresentEx(rSrcPri, rDstPri, nullptr, nullptr, 0);
 	} else {
 		hr = m_pD3DDevEx->PresentEx(nullptr, nullptr, nullptr, nullptr, 0);
@@ -1734,7 +1734,7 @@ HRESULT CDX9VideoProcessor::FillBlack()
 
 	if (m_d3dpp.SwapEffect == D3DSWAPEFFECT_DISCARD) {
 		const CRect rSrcPri(CPoint(0, 0), m_windowRect.Size());
-		const CRect rDstPri(m_windowRect);
+		const CRect rDstPri(CPoint(0, 0), m_windowRect.Size());
 		hr = m_pD3DDevEx->PresentEx(rSrcPri, rDstPri, nullptr, nullptr, 0);
 	} else {
 		hr = m_pD3DDevEx->PresentEx(nullptr, nullptr, nullptr, nullptr, 0);
@@ -1790,6 +1790,8 @@ HRESULT CDX9VideoProcessor::Reset(bool)
 
 HRESULT CDX9VideoProcessor::GetCurentImage(long *pDIBImage)
 {
+	CheckPointer(m_pD3DDevEx, E_ABORT);
+
 	UINT w = m_srcRectWidth;
 	UINT h = m_srcRectHeight;
 	if (m_srcAnamorphic) {
@@ -1827,11 +1829,21 @@ HRESULT CDX9VideoProcessor::GetCurentImage(long *pDIBImage)
 	UpdatePostScaleTexures();
 
 	auto pSubCallBack = m_pFilter->m_pSubCallBack;
+	auto pSubPicQueue = m_pFilter->m_pSubPicQueue;
 	m_pFilter->m_pSubCallBack = nullptr;
+	m_pFilter->m_pSubPicQueue.Release();
 
-	hr = Process(pRGB32Surface, m_srcRect, imageRect, 0);
+	hr = m_pD3DDevEx->BeginScene();
+	if (SUCCEEDED(hr)) {
+		hr = Process(pRGB32Surface, m_srcRect, imageRect, 0);
+		HRESULT hrEnd = m_pD3DDevEx->EndScene();
+		if (SUCCEEDED(hr)) {
+			hr = hrEnd;
+		}
+	}
 
 	m_pFilter->m_pSubCallBack = pSubCallBack;
+	m_pFilter->m_pSubPicQueue = pSubPicQueue;
 
 	m_videoRect  = backupVidRect;
 	m_windowRect = backupWndRect;
@@ -1861,6 +1873,9 @@ HRESULT CDX9VideoProcessor::GetDisplayedImage(BYTE **ppDib, unsigned *pSize)
 	HRESULT hr = S_OK;
 	const UINT width  = m_windowRect.Width();
 	const UINT height = m_windowRect.Height();
+	if (!width || !height) {
+		return E_ABORT;
+	}
 
 	// use the back buffer, because the display profile is applied to the front buffer
 	CComPtr<IDirect3DSurface9> pBackBuffer;
@@ -1871,7 +1886,8 @@ HRESULT CDX9VideoProcessor::GetDisplayedImage(BYTE **ppDib, unsigned *pSize)
 		hr = m_pD3DDevEx->CreateRenderTarget(width, height, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONE, 0, TRUE, &pDestSurface, nullptr);
 	}
 	if (SUCCEEDED(hr)) {
-		hr = m_pD3DDevEx->StretchRect(pBackBuffer, m_windowRect, pDestSurface, nullptr, D3DTEXF_NONE);
+		const CRect srcRect(0, 0, width, height);
+		hr = m_pD3DDevEx->StretchRect(pBackBuffer, srcRect, pDestSurface, nullptr, D3DTEXF_NONE);
 	}
 	if (FAILED(hr)) {
 		DLog(L"CDX9VideoProcessor::GetDisplayedImage() failed with error {}", HR2Str(hr));
