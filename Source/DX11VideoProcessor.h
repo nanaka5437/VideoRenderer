@@ -409,6 +409,9 @@ public:
 	HRESULT SetWindowRect(const CRect& windowRect) override;
 	HRESULT Reset(bool bDisplayModeChange) override;
 	bool IsInit() const override { return m_bHdrDisplaySwitching; }
+	bool IsOwnDisplayChange() override {
+		return m_bHdrDisplaySwitching || m_bDisplayModeChangeAfterHDRToggle.exchange(false);
+	}
 
 	HRESULT GetCurentImage(long *pDIBImage) override;
 	HRESULT GetDisplayedImage(BYTE **ppDib, unsigned* pSize) override;
