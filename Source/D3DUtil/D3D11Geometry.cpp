@@ -53,24 +53,44 @@ HRESULT CD3D11Quadrilateral::InitDeviceObjects(ID3D11Device* pDevice, ID3D11Devi
 	D3D11_SUBRESOURCE_DATA InitData = { m_Vertices, 0, 0 };
 
 	HRESULT hr = pDevice->CreateBuffer(&BufferDesc, &InitData, &m_pVertexBuffer);
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+		return hr;
+	}
 
 	LPVOID data;
 	DWORD size;
-	EXECUTE_ASSERT(S_OK == GetDataFromResource(data, size, IDF_VS_11_GEOMETRY));
-	EXECUTE_ASSERT(S_OK == m_pDevice->CreateVertexShader(data, size, nullptr, &m_pVertexShader));
+	hr = GetDataFromResource(data, size, IDF_VS_11_GEOMETRY);
+	if (SUCCEEDED(hr)) {
+		hr = m_pDevice->CreateVertexShader(data, size, nullptr, &m_pVertexShader);
+	}
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+		return hr;
+	}
 
 	static const D3D11_INPUT_ELEMENT_DESC vertexLayout[] = {
 		{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
 		{ "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
 	};
-	EXECUTE_ASSERT(S_OK == m_pDevice->CreateInputLayout(vertexLayout, std::size(vertexLayout), data, size, &m_pInputLayout));
+	hr = m_pDevice->CreateInputLayout(vertexLayout, std::size(vertexLayout), data, size, &m_pInputLayout);
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+		return hr;
+	}
 
-	EXECUTE_ASSERT(S_OK == GetDataFromResource(data, size, IDF_PS_11_GEOMETRY));
-	EXECUTE_ASSERT(S_OK == m_pDevice->CreatePixelShader(data, size, nullptr, &m_pPixelShader));
+	hr = GetDataFromResource(data, size, IDF_PS_11_GEOMETRY);
+	if (SUCCEEDED(hr)) {
+		hr = m_pDevice->CreatePixelShader(data, size, nullptr, &m_pPixelShader);
+	}
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+		return hr;
+	}
 
 	D3D11_BLEND_DESC bdesc = {};
 	bdesc.RenderTarget[0].BlendEnable = TRUE;
-	bdesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+	bdesc.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
 	bdesc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
 	bdesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
 	bdesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
@@ -78,6 +98,9 @@ HRESULT CD3D11Quadrilateral::InitDeviceObjects(ID3D11Device* pDevice, ID3D11Devi
 	bdesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
 	bdesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
 	hr = m_pDevice->CreateBlendState(&bdesc, &m_pBlendState);
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+	}
 
 	return hr;
 }
@@ -105,7 +128,7 @@ HRESULT CD3D11Quadrilateral::Set(const float x1, const float y1, const float x2,
 	m_Vertices[2] = { {x3, y3, 0.5f}, colorRGBAf };
 	m_Vertices[3] = { {x2, y2, 0.5f}, colorRGBAf };
 
-	if (m_pVertexBuffer) {
+	if (m_pVertexBuffer && m_pDeviceContext) {
 		D3D11_MAPPED_SUBRESOURCE mappedResource;
 		hr = m_pDeviceContext->Map(m_pVertexBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedResource);
 		if (S_OK == hr) {
@@ -119,6 +142,10 @@ HRESULT CD3D11Quadrilateral::Set(const float x1, const float y1, const float x2,
 
 HRESULT CD3D11Quadrilateral::Draw(ID3D11RenderTargetView* pRenderTargetView, const SIZE& rtSize)
 {
+	if (!m_pDeviceContext || !m_pVertexBuffer || !m_pInputLayout || !m_pVertexShader || !m_pPixelShader || !pRenderTargetView) {
+		return E_ABORT;
+	}
+
 	HRESULT hr = S_OK;
 	UINT Stride = sizeof(POINTVERTEX11);
 	UINT Offset = 0;
@@ -158,6 +185,10 @@ HRESULT CD3D11Quadrilateral::Draw(ID3D11RenderTargetView* pRenderTargetView, con
 
 HRESULT CD3D11Rectangle::Set(const RECT& rect, const SIZE& rtSize, const D3DCOLOR color)
 {
+	if (rtSize.cx <= 0 || rtSize.cy <= 0) {
+		return E_INVALIDARG;
+	}
+
 	const float left   = (float)(rect.left*2)    / rtSize.cx - 1;
 	const float top    = (float)(-rect.top*2)    / rtSize.cy + 1;
 	const float right  = (float)(rect.right*2)   / rtSize.cx - 1;
@@ -170,11 +201,18 @@ HRESULT CD3D11Rectangle::Set(const RECT& rect, const SIZE& rtSize, const D3DCOLO
 // CD3D11Stripe
 //
 
-HRESULT CD3D11Stripe::Set(const int x1, const int y1, const int x2, const int y2, const int thickness, const D3DCOLOR color)
+HRESULT CD3D11Stripe::Set(const int x1, const int y1, const int x2, const int y2, const int thickness, const SIZE& rtSize, const D3DCOLOR color)
 {
+	if (rtSize.cx <= 0 || rtSize.cy <= 0) {
+		return E_INVALIDARG;
+	}
+
 	const float a = x2 - x1;
 	const float b = y1 - y2;
 	const float c = sqrtf(a*a + b * b);
+	if (c == 0.0f) {
+		return E_INVALIDARG;
+	}
 	const float xt = thickness * b / c;
 	const float yt = thickness * a / c;
 
@@ -183,7 +221,10 @@ HRESULT CD3D11Stripe::Set(const int x1, const int y1, const int x2, const int y2
 	const float x4 = x1 + xt;
 	const float y4 = y1 + yt;
 
-	return CD3D11Quadrilateral::Set(x1, y1, x2, y2, x3, y3, x4, y4, color);
+	const auto toNdcX = [w = (float)rtSize.cx](float x) { return x * 2.0f / w - 1.0f; };
+	const auto toNdcY = [h = (float)rtSize.cy](float y) { return 1.0f - y * 2.0f / h; };
+
+	return CD3D11Quadrilateral::Set(toNdcX((float)x1), toNdcY((float)y1), toNdcX((float)x2), toNdcY((float)y2), toNdcX(x3), toNdcY(y3), toNdcX(x4), toNdcY(y4), color);
 }
 
 //
@@ -209,17 +250,33 @@ HRESULT CD3D11Dots::InitDeviceObjects(ID3D11Device* pDevice, ID3D11DeviceContext
 
 	LPVOID data;
 	DWORD size;
-	EXECUTE_ASSERT(S_OK == GetDataFromResource(data, size, IDF_VS_11_GEOMETRY));
-	EXECUTE_ASSERT(S_OK == m_pDevice->CreateVertexShader(data, size, nullptr, &m_pVertexShader));
+	HRESULT hr = GetDataFromResource(data, size, IDF_VS_11_GEOMETRY);
+	if (SUCCEEDED(hr)) {
+		hr = m_pDevice->CreateVertexShader(data, size, nullptr, &m_pVertexShader);
+	}
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+		return hr;
+	}
 
 	static const D3D11_INPUT_ELEMENT_DESC vertexLayout[] = {
 		{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
-	{ "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+		{ "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
 	};
-	EXECUTE_ASSERT(S_OK == m_pDevice->CreateInputLayout(vertexLayout, std::size(vertexLayout), data, size, &m_pInputLayout));
+	hr = m_pDevice->CreateInputLayout(vertexLayout, std::size(vertexLayout), data, size, &m_pInputLayout);
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+		return hr;
+	}
 
-	EXECUTE_ASSERT(S_OK == GetDataFromResource(data, size, IDF_PS_11_GEOMETRY));
-	EXECUTE_ASSERT(S_OK == m_pDevice->CreatePixelShader(data, size, nullptr, &m_pPixelShader));
+	hr = GetDataFromResource(data, size, IDF_PS_11_GEOMETRY);
+	if (SUCCEEDED(hr)) {
+		hr = m_pDevice->CreatePixelShader(data, size, nullptr, &m_pPixelShader);
+	}
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+		return hr;
+	}
 
 	return S_OK;
 }
@@ -243,7 +300,7 @@ void CD3D11Dots::ClearPoints(SIZE& newRTSize)
 
 bool CD3D11Dots::AddPoints(POINT* poins, const UINT size, const D3DCOLOR color)
 {
-	if (!CheckNumPoints(size)) {
+	if (!CheckNumPoints(size) || m_RTSize.cx <= 0 || m_RTSize.cy <= 0) {
 		return false;
 	}
 
@@ -270,7 +327,7 @@ bool CD3D11Dots::AddGFPoints(
 	int* Ydata, UINT Yoffset,
 	const UINT size, const D3DCOLOR color)
 {
-	if (!CheckNumPoints(size)) {
+	if (!CheckNumPoints(size) || m_RTSize.cx <= 0 || m_RTSize.cy <= 0) {
 		return false;
 	}
 
@@ -296,6 +353,13 @@ bool CD3D11Dots::AddGFPoints(
 
 HRESULT CD3D11Dots::UpdateVertexBuffer()
 {
+	if (!m_pDevice || !m_pDeviceContext) {
+		return E_ABORT;
+	}
+	if (m_Vertices.empty()) {
+		return S_FALSE;
+	}
+
 	HRESULT hr = S_FALSE;
 	UINT vertexSize = m_Vertices.size() * sizeof(POINTVERTEX11);
 
@@ -327,6 +391,10 @@ HRESULT CD3D11Dots::UpdateVertexBuffer()
 
 void CD3D11Dots::Draw()
 {
+	if (!m_pDeviceContext || !m_pVertexBuffer || !m_pInputLayout || !m_pVertexShader || !m_pPixelShader || m_Vertices.empty()) {
+		return;
+	}
+
 	HRESULT hr = S_OK;
 	UINT Stride = sizeof(POINTVERTEX11);
 	UINT Offset = 0;

@@ -42,6 +42,9 @@ HRESULT CD3D9Quadrilateral::InitDeviceObjects(IDirect3DDevice9* pDevice)
 	m_pDevice->AddRef();
 
 	HRESULT hr = m_pDevice->CreateVertexBuffer(6 * sizeof(POINTVERTEX9), 0, D3DFVF_XYZRHW | D3DFVF_DIFFUSE, D3DPOOL_DEFAULT, &m_pVertexBuffer, nullptr);
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+	}
 
 	return hr;
 }
@@ -79,6 +82,10 @@ HRESULT CD3D9Quadrilateral::Set(const float x1, const float y1, const float x2, 
 
 HRESULT CD3D9Quadrilateral::Draw()
 {
+	if (!m_pDevice || !m_pVertexBuffer) {
+		return E_ABORT;
+	}
+
 	if (m_bAlphaBlend) {
 		m_pDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
 		m_pDevice->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
@@ -116,6 +123,9 @@ HRESULT CD3D9Stripe::Set(const int x1, const int y1, const int x2, const int y2,
 	const float a = x2 - x1;
 	const float b = y1 - y2;
 	const float c = sqrtf(a*a + b*b);
+	if (c == 0.0f) {
+		return E_INVALIDARG;
+	}
 	const float xt = thickness * b / c;
 	const float yt = thickness * a / c;
 
@@ -209,6 +219,13 @@ bool CD3D9Dots::AddGFPoints(
 
 HRESULT CD3D9Dots::UpdateVertexBuffer()
 {
+	if (!m_pDevice) {
+		return E_ABORT;
+	}
+	if (m_Vertices.empty()) {
+		return S_FALSE;
+	}
+
 	HRESULT hr = S_FALSE;
 	UINT vertexSize = m_Vertices.size() * sizeof(POINTVERTEX9);
 
@@ -238,6 +255,10 @@ HRESULT CD3D9Dots::UpdateVertexBuffer()
 
 HRESULT CD3D9Dots::Draw()
 {
+	if (!m_pDevice || !m_pVertexBuffer || m_Vertices.empty()) {
+		return E_ABORT;
+	}
+
 	if (m_bAlphaBlend) {
 		m_pDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
 		m_pDevice->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);

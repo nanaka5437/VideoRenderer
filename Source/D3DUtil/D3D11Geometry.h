@@ -72,7 +72,7 @@ private:
 	using CD3D11Quadrilateral::Set;
 
 public:
-	HRESULT Set(const int x1, const int y1, const int x2, const int y2, const int thickness, const D3DCOLOR color);
+	HRESULT Set(const int x1, const int y1, const int x2, const int y2, const int thickness, const SIZE& rtSize, const D3DCOLOR color);
 };
 
 // CD3D11Dots
@@ -100,6 +100,9 @@ protected:
 
 	virtual inline void DrawPrimitive()
 	{
+		if (m_Vertices.empty()) {
+			return;
+		}
 		m_pDeviceContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
 		m_pDeviceContext->Draw(m_Vertices.size(), 0);
 	}
@@ -137,6 +140,9 @@ protected:
 
 	inline void DrawPrimitive() override
 	{
+		if (m_Vertices.size() < 2) {
+			return;
+		}
 		m_pDeviceContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
 		m_pDeviceContext->Draw(m_Vertices.size(), 0);
 	}
@@ -154,6 +160,9 @@ protected:
 
 	inline void DrawPrimitive() override
 	{
+		if (m_Vertices.size() < 2) {
+			return;
+		}
 		m_pDeviceContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP);
 		m_pDeviceContext->Draw(m_Vertices.size(), 0);
 	}
