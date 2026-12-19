@@ -43,7 +43,7 @@ public:
 		ReleaseTextures();
 	}
 
-	const UINT Size() {
+	const UINT Size() const {
 		return m_Textures.size();
 	}
 
@@ -121,12 +121,15 @@ public:
 	}
 
 	void Clear() {
+		m_InputDecoderViews.clear();
 		m_InputViews.clear();
 		m_Samples.clear();
+		m_Texture.Release();
 	}
 
 	void ClearInputDecoderViews() {
 		m_InputDecoderViews.clear();
+		m_Samples.clear();
 
 		if (!m_InputViews.empty()) {
 			for (auto& view : m_InputViews) {
@@ -248,6 +251,7 @@ public:
 	void ReleaseVideoProcessor();
 
 	HRESULT InitInputTextures(ID3D11Device* pDevice);
+	bool HasInputTextures() const { return m_VideoTextures.Size() != 0; }
 
 	bool IsVideoDeviceOk() { return (m_pVideoDevice != nullptr); }
 	BOOL IsReady();

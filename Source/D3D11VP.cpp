@@ -450,56 +450,45 @@ HRESULT CD3D11VP::InitInputTextures(ID3D11Device* pDevice)
 
 ID3D11Texture2D* CD3D11VP::GetNextInputTexture(const D3D11_VIDEO_FRAME_FORMAT vframeFormat)
 {
-	if (m_VideoTextures.Size()) {
-		if (vframeFormat == D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE) {
-			m_nInputFrameOrField++;
-		} else {
-			m_nInputFrameOrField += 2;
-		}
-		if (!m_bPresentFrame) {
-			m_bPresentFrame = true;
-		}
-		else if (m_bUseFutureFrames && m_nFutureFrames < m_RateConvCaps.FutureFrames) {
-			m_nFutureFrames++;
-		}
-		else if (m_nPastFrames < m_RateConvCaps.PastFrames) {
-			m_nPastFrames++;
-		}
-
-		m_VideoTextures.Rotate();
+	if (!m_VideoTextures.Size()) {
+		return nullptr;
 	}
 
-	return *m_VideoTextures.GetTexture();
+	if (vframeFormat == D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE) {
+		m_nInputFrameOrField++;
+	} else {
+		m_nInputFrameOrField += 2;
+	}
+	if (!m_bPresentFrame) {
+		m_bPresentFrame = true;
+	}
+	else if (m_bUseFutureFrames && m_nFutureFrames < m_RateConvCaps.FutureFrames) {
+		m_nFutureFrames++;
+	}
+	else if (m_nPastFrames < m_RateConvCaps.PastFrames) {
+		m_nPastFrames++;
+	}
+
+	m_VideoTextures.Rotate();
+
+	auto** ppTexture = m_VideoTextures.GetTexture();
+	return ppTexture ? *ppTexture : nullptr;
 }
 
 void CD3D11VP::SetInputVideoData(ID3D11Texture2D* pTexture, IMediaSample* pSample, UINT ArraySlice, const D3D11_VIDEO_FRAME_FORMAT vframeFormat)
 {
-	if (m_VideoTextures.Size()) {
-		m_VideoTextures.Clear();
+	if (!m_pVideoDevice || !m_pVideoProcessorEnum || !pTexture || !m_VideoInputData.Size()) {
+		return;
 	}
 
-	if (m_VideoInputData.Size()) {
-		if (vframeFormat == D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE) {
-			m_nInputFrameOrField++;
-		}
-		else {
-			m_nInputFrameOrField += 2;
-		}
-		if (!m_bPresentFrame) {
-			m_bPresentFrame = true;
-		}
-		else if (m_bUseFutureFrames && m_nFutureFrames < m_RateConvCaps.FutureFrames) {
-			m_nFutureFrames++;
-		}
-		else if (m_nPastFrames < m_RateConvCaps.PastFrames) {
-			m_nPastFrames++;
-		}
-
-		m_VideoInputData.Rotate();
+	if (m_VideoTextures.Size()) {
+		m_VideoTextures.Clear();
+		ResetFrameOrder();
 	}
 
 	auto& texture = m_VideoInputData.GetTexture();
 	if (texture.p != pTexture) {
+		ResetFrameOrder();
 		texture = pTexture;
 		m_VideoInputData.ClearInputDecoderViews();
 	}
@@ -511,7 +500,28 @@ void CD3D11VP::SetInputVideoData(ID3D11Texture2D* pTexture, IMediaSample* pSampl
 		inputViewDesc.Texture2D.ArraySlice = ArraySlice;
 		auto hr = m_pVideoDevice->CreateVideoProcessorInputView(texture, m_pVideoProcessorEnum, &inputViewDesc, &inputDecoderView);
 		DLogIf(FAILED(hr), L"CD3D11VP::SetInputVideoData() : CreateVideoProcessorInputView() failed with error {}", HR2Str(hr));
+		if (FAILED(hr) || !inputDecoderView) {
+			return;
+		}
 	}
+
+	if (vframeFormat == D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE) {
+		m_nInputFrameOrField++;
+	}
+	else {
+		m_nInputFrameOrField += 2;
+	}
+	if (!m_bPresentFrame) {
+		m_bPresentFrame = true;
+	}
+	else if (m_bUseFutureFrames && m_nFutureFrames < m_RateConvCaps.FutureFrames) {
+		m_nFutureFrames++;
+	}
+	else if (m_nPastFrames < m_RateConvCaps.PastFrames) {
+		m_nPastFrames++;
+	}
+
+	m_VideoInputData.Rotate();
 
 	m_VideoInputData.PushSample(pSample);
 	m_VideoInputData.SetInputView(inputDecoderView.p);
@@ -542,7 +552,9 @@ void CD3D11VP::GetVPParams(D3D11_VIDEO_PROCESSOR_CAPS& caps, UINT& rateConvIndex
 
 HRESULT CD3D11VP::SetRectangles(const RECT* pSrcRect, const RECT* pDstRect)
 {
-	CheckPointer(m_pVideoContext, E_ABORT);
+	if (!m_pVideoContext || !m_pVideoProcessor) {
+		return E_ABORT;
+	}
 
 	m_pVideoContext->VideoProcessorSetStreamSourceRect(m_pVideoProcessor, 0, pSrcRect ? TRUE : FALSE, pSrcRect);
 	m_pVideoContext->VideoProcessorSetStreamDestRect(m_pVideoProcessor, 0, pDstRect ? TRUE : FALSE, pDstRect);
@@ -554,7 +566,7 @@ void CD3D11VP::SetRotation(D3D11_VIDEO_PROCESSOR_ROTATION rotation)
 {
 	m_Rotation = rotation;
 
-	if (m_pVideoContext) {
+	if (m_pVideoContext && m_pVideoProcessor) {
 		m_pVideoContext->VideoProcessorSetStreamRotation(m_pVideoProcessor, 0, m_Rotation ? TRUE : FALSE, m_Rotation);
 	}
 }
@@ -824,7 +836,7 @@ HRESULT CD3D11VP::SetSuperResIntel(const bool enable)
 
 HRESULT CD3D11VP::SetSuperRes(const int iSuperRes)
 {
-	if (!m_pVideoContext) {
+	if (!m_pVideoContext || !m_pVideoProcessor) {
 		return E_ABORT;
 	}
 
@@ -900,7 +912,7 @@ HRESULT CD3D11VP::SetRTXVideoHDRNvidia(const bool enable)
 
 HRESULT CD3D11VP::SetRTXVideoHDR(bool enable)
 {
-	if (!m_pVideoContext) {
+	if (!m_pVideoContext || !m_pVideoProcessor) {
 		return E_ABORT;
 	}
 

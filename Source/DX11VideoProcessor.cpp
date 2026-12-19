@@ -3239,7 +3239,17 @@ HRESULT CDX11VideoProcessor::CopySample(IMediaSample* pSample)
 			hr = MemCopyToTexSrcVideo(data, m_srcPitch);
 			if (m_D3D11VP.IsReady()) {
 				// ID3D11VideoProcessor does not use textures with D3D11_CPU_ACCESS_WRITE flag
-				m_pDeviceContext->CopyResource(m_D3D11VP.GetNextInputTexture(m_SampleFormat), m_TexSrcVideo.pTexture);
+				if (!m_D3D11VP.HasInputTextures()) {
+					m_D3D11VP.ResetFrameOrder();
+					hr = m_D3D11VP.InitInputTextures(m_pDevice);
+				}
+				if (SUCCEEDED(hr)) {
+					if (auto* pInputTex = m_D3D11VP.GetNextInputTexture(m_SampleFormat)) {
+						m_pDeviceContext->CopyResource(pInputTex, m_TexSrcVideo.pTexture);
+					} else {
+						hr = E_FAIL;
+					}
+				}
 			}
 		}
 	}
@@ -4868,8 +4878,7 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 	}
 
 	if (changeSuperRes) {
-		auto superRes = (m_bVPScaling && (m_srcParams.CDepth == 8 || !m_bACMEnabled)) ? m_iVPSuperRes : SUPERRES_Disable;
-		m_bVPUseSuperRes = (m_D3D11VP.SetSuperRes(superRes) == S_OK);
+		UpdateSuperRes(m_srcParams.CDepth);
 	}
 
 	UpdateStatsStatic();
