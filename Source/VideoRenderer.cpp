@@ -836,15 +836,28 @@ STDMETHODIMP CMpcVideoRenderer::Stop()
 {
 	DLog(L"CMpcVideoRenderer::Stop()");
 
-	m_filterState = State_Stopped;
-	m_bValidBuffer = false;
+	CAutoLock cInterfaceLock(&m_InterfaceLock);
+	HRESULT hr = CBaseVideoRenderer2::Stop();
 
 	{
 		CAutoLock cRendererLock(&m_RendererLock);
+		m_filterState = State_Stopped;
+		m_bValidBuffer = false;
 		m_VideoProcessor->Flush();
 	}
 
-	return CBaseVideoRenderer2::Stop();
+	return hr;
+}
+
+HRESULT CMpcVideoRenderer::BreakConnect()
+{
+	HRESULT hr = CBaseVideoRenderer2::BreakConnect();
+	if (SUCCEEDED(hr)) {
+		CAutoLock cRendererLock(&m_RendererLock);
+		m_inputMT.InitMediaType();
+		m_pProposedMT.reset();
+	}
+	return hr;
 }
 
 #if _DEBUG
@@ -1455,6 +1468,7 @@ STDMETHODIMP CMpcVideoRenderer::SaveSettings()
 // ISubRender (DX9)
 STDMETHODIMP CMpcVideoRenderer::SetCallback(ISubRenderCallback* cb)
 {
+	CAutoLock cRendererLock(&m_RendererLock);
 	m_pSubCallBack = cb;
 
 	return S_OK;
@@ -1463,6 +1477,7 @@ STDMETHODIMP CMpcVideoRenderer::SetCallback(ISubRenderCallback* cb)
 // ISubRender11 (DX11)
 STDMETHODIMP CMpcVideoRenderer::SetCallback11(ISubRender11Callback* cb)
 {
+	CAutoLock cRendererLock(&m_RendererLock);
 	m_pSub11CallBack = cb;
 
 	return S_OK;
@@ -1729,7 +1744,12 @@ STDMETHODIMP CMpcVideoRenderer::GetD3DFullscreen(bool* pbEnabled)
 STDMETHODIMP CMpcVideoRenderer::Clear(REFERENCE_TIME clearNewerThan /* = 0 */)
 {
 	DLog(L"ISubRenderConsumer2::Clear");
-	return m_pSubPicQueue ? m_pSubPicQueue->Invalidate(clearNewerThan) : S_OK;
+	CComPtr<ISubPicQueue> pSubPicQueue;
+	{
+		CAutoLock cSubPicLock(&m_csSubPic);
+		pSubPicQueue = m_pSubPicQueue;
+	}
+	return pSubPicQueue ? pSubPicQueue->Invalidate(clearNewerThan) : S_OK;
 }
 
 // ISubRenderConsumer
@@ -1747,8 +1767,13 @@ STDMETHODIMP CMpcVideoRenderer::Connect(ISubRenderProvider* subtitleRenderer)
 	DLog(L"ISubRenderConsumer::Connect");
 	CheckPointer(subtitleRenderer, E_POINTER);
 
-	if (m_pSubPicProvider) {
-		return E_ABORT;
+	CComPtr<ISubPicQueue> pExistingQueue;
+	{
+		CAutoLock cSubPicLock(&m_csSubPic);
+		if (m_pSubPicProvider) {
+			return E_ABORT;
+		}
+		pExistingQueue = m_pSubPicQueue;
 	}
 
 	HRESULT hr = subtitleRenderer->SetBool("combineBitmaps", true);
@@ -1756,7 +1781,7 @@ STDMETHODIMP CMpcVideoRenderer::Connect(ISubRenderProvider* subtitleRenderer)
 		return hr;
 	}
 
-	if (CComQIPtr<ISubRenderConsumer> pSubConsumer = m_pSubPicQueue.p) {
+	if (CComQIPtr<ISubRenderConsumer> pSubConsumer = pExistingQueue.p) {
 		hr = pSubConsumer->Connect(subtitleRenderer);
 	}
 	else {
@@ -1769,12 +1794,15 @@ STDMETHODIMP CMpcVideoRenderer::Connect(ISubRenderProvider* subtitleRenderer)
 		CComPtr<ISubPicQueue> pSubPicQueue       = (ISubPicQueue*)new CXySubPicQueueNoThread(pSubPicAllocator, &hr);
 
 		if (SUCCEEDED(hr)) {
-			CAutoLock cAutoLock(&m_InterfaceLock);
 			pSubPicQueue->SetSubPicProvider(pSubPicProvider);
+			pSubPicAllocator->SetInverseAlpha(true);
+
+			CAutoLock cSubPicLock(&m_csSubPic);
+			if (m_pSubPicProvider) {
+				return E_ABORT;
+			}
 			m_pSubPicProvider = pSubPicProvider;
 			m_pSubPicQueue = pSubPicQueue;
-
-			pSubPicAllocator->SetInverseAlpha(true);
 		}
 	}
 
@@ -1784,8 +1812,15 @@ STDMETHODIMP CMpcVideoRenderer::Connect(ISubRenderProvider* subtitleRenderer)
 STDMETHODIMP CMpcVideoRenderer::Disconnect()
 {
 	DLog(L"ISubRenderConsumer::Disconnect");
-	m_pSubPicProvider.Release();
-	return m_pSubPicQueue ? m_pSubPicQueue->SetSubPicProvider(m_pSubPicProvider) : S_OK;
+	CComPtr<ISubPicProvider> pOldProvider;
+	CComPtr<ISubPicQueue> pSubPicQueue;
+	{
+		CAutoLock cSubPicLock(&m_csSubPic);
+		pOldProvider = m_pSubPicProvider;
+		m_pSubPicProvider.Release();
+		pSubPicQueue = m_pSubPicQueue;
+	}
+	return pSubPicQueue ? pSubPicQueue->SetSubPicProvider(nullptr) : S_OK;
 }
 
 STDMETHODIMP CMpcVideoRenderer::DeliverFrame(REFERENCE_TIME start, REFERENCE_TIME stop, LPVOID context, ISubRenderFrame* subtitleFrame)
@@ -1793,7 +1828,13 @@ STDMETHODIMP CMpcVideoRenderer::DeliverFrame(REFERENCE_TIME start, REFERENCE_TIM
 	//DLog(L"ISubRenderConsumer::DeliverFrame");
 	HRESULT hr = E_FAIL;
 
-	if (CComQIPtr<IXyCompatProvider> pXyProvider = m_pSubPicProvider.p) {
+	CComPtr<ISubPicProvider> pSubPicProvider;
+	{
+		CAutoLock cSubPicLock(&m_csSubPic);
+		pSubPicProvider = m_pSubPicProvider;
+	}
+
+	if (CComQIPtr<IXyCompatProvider> pXyProvider = pSubPicProvider.p) {
 		hr = pXyProvider->DeliverFrame(start, stop, context, subtitleFrame);
 	}
 
@@ -1916,9 +1957,14 @@ STDMETHODIMP CMpcVideoRenderer::GetString(LPCSTR field, LPWSTR* value, int* char
 CComPtr<ISubPic> CMpcVideoRenderer::GetSubPic(REFERENCE_TIME rtStart)
 {
 	CComPtr<ISubPic> pSubPic;
-	if (m_pSubPicQueue) {
+	CComPtr<ISubPicQueue> pSubPicQueue;
+	{
+		CAutoLock cSubPicLock(&m_csSubPic);
+		pSubPicQueue = m_pSubPicQueue;
+	}
+	if (pSubPicQueue) {
 		const auto rtNow = m_rtStartTime + rtStart;
-		bool ret = m_pSubPicQueue->LookupSubPic(rtNow, m_filterState == State_Running, pSubPic);
+		bool ret = pSubPicQueue->LookupSubPic(rtNow, m_filterState == State_Running, pSubPic);
 	}
 	return pSubPic;
 }
