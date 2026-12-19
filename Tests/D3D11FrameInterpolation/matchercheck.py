@@ -60,11 +60,15 @@ def interlace(pictures, bff=False):
     return np.array(frames)
 
 
-def run(frames, bff=False, p010=False, marked=False):
+def run(frames, bff=False, p010=False, marked=False, marks=None):
     with tempfile.TemporaryDirectory() as folder:
         source, result = Path(folder, "in.yuv"), Path(folder, "out.yuv")
         (frames.astype("<u2") << 8 if p010 else frames).tofile(source)
-        args = [EXE, "p010" if p010 else "nv12", "prog" if marked else "bff" if bff else "tff", W, H, source, result]
+        order = "prog" if marked else "bff" if bff else "tff"
+        if marks:
+            Path(folder, "in.yuv.txt").write_text("\n".join(f"{mark} {shown}" for mark, shown in marks))
+            order = "list"
+        args = [EXE, "p010" if p010 else "nv12", order, W, H, source, result]
         p = subprocess.run([str(a) for a in args], capture_output=True, text=True)
         if p.returncode:
             sys.exit(f"{p.stdout}\n{p.stderr}")
@@ -161,4 +165,41 @@ ready = np.flatnonzero(rows[:, 5] > 0)
 assert rows[F // 2 - 5 : F // 2, 4].all() and not rows[F // 2 + 4 :, 4].any(), "film to video"
 assert not rows[F // 2 + 1 :, 6].any(), "a combed picture was accepted"
 print("film to 60i: released after", int((rows[F // 2 :, 4] > 0).sum()), "frames")
+
+
+def switching(begin, runs):
+    """Film of which some parts are sent as whole pictures for 3 and 2 fields and others in interlaced frames."""
+    n, frames, marks, field = begin, [], [], 0
+    for k, length in enumerate(runs):
+        if k % 2 == 0:
+            for _ in range(length):
+                frames.append((n, n))
+                marks.append(("prog", 3 - n % 2))
+                field, n = field + 3 - n % 2, n + 1
+        else:  # 4 pictures take 5 frames
+            fields = [m for m in range(n, n + 4 * length) for _ in range(3 - m % 2)]
+            frames += zip(fields[::2], fields[1::2])
+            marks += [("bff" if field % 2 else "tff", 2)] * (5 * length)
+            field, n = field + 10 * length, n + 4 * length
+    return frames, marks
+
+
+for begin in (0, 1):
+    for still_frames in (0, 12):
+        numbers, marks = switching(begin, [int(v) for v in rng.integers((4, 1), (20, 5), (8, 2)).ravel()])
+        make = lambda n: picture(max(n - still_frames, 0) * 2.5)  # nothing moves until the first change
+        order = np.cumsum([0] + [shown for _, shown in marks])
+        frames = np.array([interlace([make(a), make(b)], order[i] % 2 == 1)[0] for i, (a, b) in enumerate(numbers)])
+        rows, woven = run(frames, marks=marks)
+        # The pattern is known from the times after 4 pictures, also without motion. After that each picture comes back exactly, with
+        # even times and without any gap at the changes.
+        assert (rows[3:, 4] == 2.5).all(), f"changes: no film in frames {3 + np.flatnonzero(rows[3:, 4] != 2.5)}"
+        ready = np.flatnonzero(rows[:, 5] > 0)
+        n = np.array([numbers[i][0] if rows[i, 5] == 1 else numbers[i - 1][1] for i in ready])
+        assert (np.diff(n) == 1).all(), f"changes: wrong order {n}"
+        assert np.allclose(np.diff(order[ready] + rows[ready, 7]), 2.5), "changes: uneven times"
+        assert rows[ready, 6].all() and all((w == make(k)).all() for w, k in zip(woven, n)), "changes: a picture is wrong"
+        whole = np.array([mark == "prog" for mark, _ in marks])
+        assert not rows[~whole, 8].any() and rows[whole, 8].mean() > .6, "changes: whole pictures"
+        print(f"changes between whole pictures and interlaced frames: {len(frames)} frames, {int(np.abs(np.diff(whole.astype(int))).sum())} changes, {len(ready)} pictures")
 print("OK")

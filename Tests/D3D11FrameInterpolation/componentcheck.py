@@ -30,13 +30,15 @@ def to_bgra(picture, w, h):
 
 
 def component(exe, pictures, w, h, output=None, positions=(.5,), pq=False):
-    """Pictures at the positions between every two pictures as 8-bit BGR, unrounded. With pq the input is R10G10B10A2."""
+    """Pictures at the positions between every two pictures as 8-bit BGR, unrounded. With pq the input is R10G10B10A2.
+    "+light" after the name of the program selects the search for slow GPUs."""
+    exe, *light = exe.split("+")
     with tempfile.TemporaryDirectory(dir=".") as tmp:
         src, dst = Path(tmp) / "in.bgra", Path(tmp) / "out.rgb10"
         with src.open("wb") as f:
             for p in pictures:
                 f.write(p.tobytes())
-        subprocess.run([exe, *["pq"][:pq], str(w), str(h), str(src), str(dst), *map(str, positions)], check=True, stdout=output)
+        subprocess.run([exe, *light, *["pq"][:pq], str(w), str(h), str(src), str(dst), *map(str, positions)], check=True, stdout=output)
         packed = np.fromfile(dst, "<u4").reshape(-1, h, w)
         assert len(packed) == (len(pictures) - 1) * len(positions)
     for p in packed:
@@ -205,7 +207,9 @@ def thirds(exe, rgb, w, h):
 
 if __name__ == "__main__":
     exe, memc = (str(Path(p).resolve()) for p in sys.argv[1:3])
-    synthetic(exe)
-    synthetic_pq(exe)
+    for search in ("", "+light"):
+        print("full search" if not search else "search for slow GPUs")
+        synthetic(exe + search)
+        synthetic_pq(exe + search)
     for path, fraction in zip(sys.argv[3::2], sys.argv[4::2]):
         recorded(exe, memc, Path(path), float(fraction))

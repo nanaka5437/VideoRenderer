@@ -11,7 +11,7 @@ picture, moved by up to 48 pixels, nor like a blend of both. The withheld pictur
 too, e.g. at the edges of moving objects. sheet.png shows the most torn place of the old build in
 every file: first, withheld and second picture, average, old, new.
 
-Needs PyTorch with CUDA in addition to the other scripts.
+"+light" after the name of a build selects the search for slow GPUs. Needs PyTorch with CUDA in addition to the other scripts.
 """
 from multiprocessing import Pool
 from io import BytesIO

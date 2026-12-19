@@ -9,6 +9,7 @@ The tests with RTX Video HDR and passthrough need HDR switched on, "superres" an
 """
 from fractions import Fraction
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -64,7 +65,7 @@ def clip(name, rate, codec="libx264", pix="yuv420p", seconds=45, fields=None, bf
 
 def marked(name, frames):
     """MPEG-2 in interlaced video with marks for each frame: (bar position of the first field, of the second one, number of fields).
-    Frames with a single position are marked as progressive. One that is shown for 3 fields repeats the first."""
+    Frames with a single position are marked as progressive, unless a fourth value tells. One that is shown for 3 fields repeats the first."""
     path = Path(name)
     if path.exists():
         return
@@ -74,12 +75,12 @@ def marked(name, frames):
         ctx.width, ctx.height, ctx.pix_fmt, ctx.gop_size, ctx.bit_rate = W, H, "yuv420p", 15, 40_000_000
         ctx.options = {"flags": "+ildct+ilme"}
         field, packets, begins = 0, [], []
-        for i, (first, second, count) in enumerate(frames):
+        for i, (first, second, count, *mark) in enumerate(frames):
             bottom = field % 2
             frame = av.VideoFrame.from_ndarray(picture(*((second, first) if bottom else (first, second))), format="yuv420p")
             frame.pts, frame.time_base = i, 1 / TV
             packets += stream.encode(frame)
-            begins.append((field, count, bottom, first == second))
+            begins.append((field, count, bottom, mark[0] if mark else first == second))
             field += count
         packets += stream.encode(None)
         assert len(packets) == len(begins)
@@ -115,6 +116,21 @@ def alternating(seconds=60):
     return frames
 
 
+def switching(seconds=60):
+    """Film of which some parts are sent as whole pictures for 3 and 2 fields and others in interlaced frames, as some encoders do."""
+    rng, frames, n, whole = np.random.default_rng(1), [], 0, True
+    while n < seconds * 24:
+        if whole:
+            length = int(rng.integers(4, 36))
+            frames += [(m, m, 3 - m % 2, True) for m in range(n, n + length)]
+        else:  # 4 pictures take 5 frames
+            length = 4 * int(rng.integers(1, 7))
+            fields = [m for m in range(n, n + length) for _ in range(3 - m % 2)]
+            frames += [(a, b, 2, False) for a, b in zip(fields[::2], fields[1::2])]
+        n, whole = n + length, not whole
+    return frames
+
+
 def edited(seconds=60):
     """Film with both rates and video in turn, 3 seconds each. The film begins at any field of its pattern."""
     fields, pos = [], 0
@@ -144,6 +160,7 @@ def make_clips():
     clip("edited.ts", TV, seconds=59, fields=edited(), **tff)
     marked("soft24.ts", [(n, n, 3 - n % 2) for n in range(1080)])  # whole pictures that are shown for 3 and 2 fields
     marked("mixed.ts", alternating())
+    marked("switching.ts", switching())
     clip("hdr.ts", TV, "libx265", "yuv420p10le", 8, preset="ultrafast",
          x265_params="log-level=error:repeat-headers=1:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc")
     clip("sdr10.ts", TV, "libx265", "yuv420p10le", 8, preset="ultrafast",
@@ -268,10 +285,10 @@ def timing():
 def film():
     # Film in interlaced video becomes as smooth as progressive film. It has to be found in the first second.
     # 3 + 2 fields are shown 1 field after the first of the longer pictures. The pictures of film30.ts begin 1 field before a frame.
-    # Whole pictures with uneven times have to become even, half a field after the beginning of the longer ones.
+    # Whole pictures with uneven times have to become even, with the same times as in interlaced frames.
     for source, fps, step, name, offset, *decoder in (("film24.ts", 24000 / 1001, .4, "24p", 1), ("film30.ts", 30000 / 1001, .5, "30p", -1),
                                                       ("film24.ts", 24000 / 1001, .4, "24p", 1, "native"),
-                                                      ("soft24.ts", 24000 / 1001, .4, "24p", .5), ("soft24.ts", 24000 / 1001, .4, "24p", .5, "native")):
+                                                      ("soft24.ts", 24000 / 1001, .4, "24p", 1), ("soft24.ts", 24000 / 1001, .4, "24p", 1, "native")):
         text = play(source, *decoder, "vp=0", "run", "wait=2500", "trace=warm.csv", "wait=4000", "trace=off.csv", "on",
                     "wait=1500", "trace=warm.csv", "wait=17500", "trace=on.csv", "info", "wait=100")
         off, on = trace("off.csv"), trace("on.csv")
@@ -306,18 +323,22 @@ def film():
 
 
 def detection():
-    # On a slow GPU the comparison of the fields takes longer. The generated pictures must not get lost because of that.
-    for source, delay in (("film24.ts", 4), ("film24.ts", 8), ("soft24.ts", 4), ("soft24.ts", 12)):
-        text = play(source, "native", "vp=0", f"readback={delay}", "on", "run", "wait=2500", "trace=warm.csv", "info", "wait=8000", "trace=slow.csv", "info")
+    # On a slow GPU the comparison of the fields takes longer. The generated pictures must not get lost because of that, nor where
+    # whole pictures and interlaced frames of the same film follow each other.
+    for source, delay, time in (("film24.ts", 4, 8), ("film24.ts", 14, 8), ("soft24.ts", 14, 8),
+                                ("switching.ts", 0, 30), ("switching.ts", 6, 15), ("switching.ts", 14, 30)):
+        text = play(source, "native", "vp=0", f"readback={delay}", "on", "run", "wait=2500", "trace=warm.csv", "info", f"wait={time * 1000}", "trace=slow.csv", "info")
         data = trace("slow.csv")
         even = report(f"{source} comparison {delay} ms", data, .4)
+        gaps = np.diff(data["ms"])
         waited = [int(x.split()[1]) for x in text.splitlines() if x.startswith("waited ")]
         skipped = [int(x.split("skipped: ")[1].split(",")[0]) for x in text.splitlines() if "skipped: " in x]
         print(f"generated pictures skipped: {skipped[0]} at the start, {skipped[1] - skipped[0]} later, "
-              f"waited {waited[0]} times, then {waited[1] - waited[0]}")
-        assert even > .95 and np.sum(steps(data) < -.1) == 0
+              f"waited {waited[0]} times, then {waited[1] - waited[0]}, time between pictures {np.percentile(gaps, 1):.1f} to {np.percentile(gaps, 99):.1f} ms")
+        assert even > .98 and np.sum(steps(data) < -.1) == 0 and np.mean(np.abs(gaps - 1001 / 60) < 5) > .98
+        assert skipped[1] - skipped[0] <= 2
         # Frames that are whole pictures do not depend on the result.
-        assert (waited[1] == waited[0]) == (source == "soft24.ts") and waited[0] > 0
+        assert (waited[1] > waited[0]) == (source != "soft24.ts" and delay > 0)
 
 
 def rates():
@@ -358,7 +379,7 @@ def stills():
     for name in ("{0}0.dib", "{0}1.dib", "{0}2.dib", "{0}.snap"):
         a, b = (capture(name.format(x)).astype(int) for x in ("plain", "memc"))
         assert np.abs(a - b).max() <= 2, ("film24.ts", name)  # deinterlacing depends slightly on the pictures before
-    # An HDR swap chain has more buffers, displayedImage returns an older one.
+    # An HDR swap chain has more buffers.
     for name, switch in (("plain", "off"), ("memc", "on")):
         play("p30.ts", "vp=0", *HDR, switch, "pause", "seek=40", f"snapshot={name}.snap", *["step"] * 8, f"dib={name}.dib")
     for name in ("{0}.snap", "{0}.dib"):
@@ -380,6 +401,8 @@ def superres():
                 "info", "off", "wait=1000", "info")
     assert report("switched on with VP scaling", trace("on.csv"), .4) > .95
     print("scaled by the video processor if interlaced, by shaders if interpolated")
+    # One more buffer, so that the film detection does not wait for the display.
+    assert re.findall(r"^buffers (\d+)", text, re.M) == ["3", "2"]
 
 
 def hdr():
@@ -399,6 +422,7 @@ def hdr():
         print(f"bar width: source {widths[0]:.2f}, generated {widths[1]:.2f}, brightest code {white}, source pictures {delay:.1f} ms later")
         print(line(text, "Frame interpolation"), "/", line(text, "drawn "))
         assert abs(widths[0] - widths[1]) < .5 and abs(delay) < 2
+        assert line(text, "buffers") == ("buffers 3" if options == ("hdr=0",) else "buffers 6")
     slowed("delay", 20, "p24.ts", 24000 / 1001, .4, HDR)
 
 

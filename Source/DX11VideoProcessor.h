@@ -80,9 +80,12 @@ private:
 	// Frame interpolation. Samples are requested early to show the pictures between the previous
 	// and the new source picture before its time. Source pictures that are shown keep their time.
 	CFrameInterpolator m_interpolator;
+	CSearchEffort m_searchEffort;
 	CInterpolationSchedule m_interpolationSchedule;
 	bool m_bFrameInterpolation = false;
 	bool m_bInterpolationStore = false;  // Process() has to hand the converted picture to m_interpolator
+	bool m_bInterpolationClear = false;  // Process() has to clear the render target after the interpolation
+	bool m_bInterpolationReuse = false;  // the picture has been converted for the one drawn before
 	float m_interpolationPosition = 0;   // and, if not 0, to draw the picture at this position instead
 	std::atomic<bool> m_bGeneratedPictureShown{false};
 	REFERENCE_TIME m_rtPictureCost = 0; // average time to draw and present one picture, without the wait for its turn
@@ -94,6 +97,7 @@ private:
 	int m_iVPScalingDelay = 0;        // number of samples until it changes
 	std::atomic<unsigned> m_interpolatedFrames{0};
 	std::atomic<unsigned> m_interpolationSkips{0};
+	std::atomic<bool>     m_bInterpolationLight{false}; // for the statistics
 
 	// Film in interlaced video is interpolated from its own pictures. Other interlaced video is not interpolated.
 	CFieldMatcher m_fieldMatcher;
@@ -368,6 +372,9 @@ private:
 public:
 	HRESULT SetDevice(ID3D11Device *pDevice, ID3D11DeviceContext *pContext);
 	HRESULT InitSwapChain(bool bWindowChanged);
+	// With two buffers the GPU has to wait for the display before it can draw into one again. The film detection, which comes after
+	// that in its queue, would get its result up to one refresh later.
+	UINT GetFlipBuffers() const { return m_bFrameInterpolation ? 3 : 2; }
 
 	BOOL VerifyMediaType(const CMediaType* pmt) override;
 	BOOL InitMediaType(const CMediaType* pmt) override;
@@ -383,9 +390,14 @@ public:
 	bool IsGeneratedPictureShown() override { return m_bGeneratedPictureShown; }
 	HRESULT CopySample(IMediaSample* pSample);
 	const wchar_t* GetInterpolationBypass(const REFERENCE_TIME rtPictureDur, const bool bFilm);
-	bool DetectFilm(IMediaSample* pSample, const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur);
+	bool DetectFilm(IMediaSample* pSample, const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur, const REFERENCE_TIME rtFieldDur);
 	REFERENCE_TIME GetEarliness() const { return m_uHalfRefreshPeriodMs * 10000LL; }
-	HRESULT RenderFilm(const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur, const REFERENCE_TIME rtPictureDur);
+	// How much earlier than a source picture the first one that is interpolated before it has to be drawn.
+	REFERENCE_TIME GetPictureLead(const REFERENCE_TIME rtPictureDur) const {
+		const auto& schedule = m_interpolationSchedule;
+		return rtPictureDur * (schedule.Num() - schedule.Next()) / schedule.Num() + GetEarliness();
+	}
+	HRESULT RenderFilm(const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFieldDur, const REFERENCE_TIME rtPictureDur);
 	bool IsConvertOutputPQ();
 	void UpdateSuperRes(const int cdepth);
 	HRESULT RenderInterpolated(const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur);
@@ -429,6 +441,7 @@ private:
 	HRESULT UpdateConvertColorShader();
 	void UpdateBitmapShader();
 
+	void ClearRenderTarget(ID3D11Texture2D* pRenderTarget);
 	HRESULT D3D11VPPass(ID3D11Texture2D* pRenderTarget, const CRect& srcRect, const CRect& dstRect, const bool second);
 	HRESULT ConvertColorPass(ID3D11Texture2D* pRenderTarget);
 	HRESULT ResizeShaderPass(const Tex2D_t& Tex, ID3D11Texture2D* pRenderTarget, const CRect& srcRect, const CRect& dstRect, const int rotation);

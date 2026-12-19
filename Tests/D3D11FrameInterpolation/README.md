@@ -411,7 +411,7 @@ set CL=/nologo /std:c++20 /MT /EHsc /O2 /DUNICODE /D_UNICODE /DNDEBUG /D_CRT_SEC
 cl /DNOMINMAX /I%REPO%\_obj\Release_x64\MpcVideoRenderer %TEST%\component.cpp %REPO%\Source\DX11Helper.cpp
 python %TEST%\componentcheck.py component.exe memc.exe recording.ts 0.46
 component.exe 1920 1080 in.bgra
-cl /DNOMINMAX /I%REPO%\_obj\Release_x64\MpcVideoRenderer %TEST%\matcher.cpp %REPO%\Source\DX11Helper.cpp
+cl /DNOMINMAX /I%REPO%\_obj\Release_x64\MpcVideoRenderer %TEST%\matcher.cpp %REPO%\Source\DX11Helper.cpp %REPO%\Source\Times.cpp
 python %TEST%\matchercheck.py matcher.exe
 cl /I%REPO%\Source %TEST%\playback.cpp /link /MANIFEST:EMBED /MANIFESTINPUT:%TEST%\playback.manifest
 python %TEST%\playbackcheck.py playback.exe %REPO%\_bin\Filter_x64\MpcVideoRenderer64.ax LAV-x64-folder
@@ -422,7 +422,8 @@ python %TEST%\artifacts.py old-component.exe component.exe sheet.png movie.mp4 r
 componentcheck.py compares both implementations with withheld pictures and
 checks the positions 1/3 and 2/3 of the component. component.exe also tests
 the schedule. Without an output file it prints GPU times, and after `pq` it reads
-R10G10B10A2 pictures with PQ transfer function. matchercheck.py checks which
+R10G10B10A2 pictures with PQ transfer function. `light` before that selects the search for
+slow GPUs, see below. matchercheck.py checks which
 fields are put together, the time of each picture, and the combing numbers
 against a NumPy version, for all positions of the patterns, video with 60
 fields, and edits. playbackcheck.py
@@ -469,9 +470,12 @@ search is not repeated:
 
 | Size | First position with the preparation | Second position |
 |---|---|---|
-| 1440x1080 | 0.42 | 0.13 |
-| 1920x1080 | 0.57 | 0.17 |
-| 3840x2160 | 2.37 | 0.70 |
+| 1440x1080 | 0.33 | 0.11 |
+| 1920x1080 | 0.42 | 0.14 |
+| 3840x2160 | 1.67 | 0.57 |
+
+Until the groups of the search had 64 lanes, see below, it was 0.47, 0.58 and 2.34 ms for
+the first position.
 
 ### Modes of the experiment
 
@@ -550,6 +554,62 @@ titles, the gain over the average rises from 0.35 to 0.70 dB, SSIM over the aver
 from 0.051 to 0.073, and torn from 18.4 to 19.6. Drawn motion without an exact
 match still fails. On 1920x1080 the search takes about 0.03 ms longer.
 
+### Slow GPUs
+
+A thread group of the search had 32 lanes for one block, and one of "motion" 16. The
+integrated GPU of a Ryzen 7 5825U runs 64 lanes at once, so half or three quarters of them
+were idle. Now each group handles several blocks, and all candidates of a block share the
+samples that they are compared with. The pictures are identical, also with odd sizes and
+PQ. GPU time there in ms for each 1440x1080 source picture with 2.5 pictures, under load:
+
+| | Search | Motion | Everything else of the interpolation | All |
+|---|---|---|---|---|
+| Before | 3.9 | 3.3 | 2.3 | 9.5 |
+| 64 lanes | 1.5 | 1.0 | 2.4 | 4.9 |
+| 64 lanes, lighter search | 0.6 | 1.0 | 2.4 | 4.0 |
+
+The lighter search ends one level earlier, at half the size. "motion" refines its vectors
+by one pixel anyway. CSearchEffort selects it only if pictures get lost and the GPU is the
+reason: at least 2 of 96 source pictures without generated ones, and more than a third of
+the time between two pictures for the search and the first picture. A fast GPU that is
+disturbed keeps the full search. It returns when the time is below a sixth. The
+statistics show "light search" meanwhile.
+
+artifacts.py with the full and the lighter search on the 22 titles that were not used for
+any choice, 24 places each:
+
+| Titles | Between, full | lighter | Repeated, full | lighter | Torn, full | lighter |
+|---|---|---|---|---|---|---|
+| 14 animation | 2.70 | 2.63 | -1.43 | -1.38 | 8.69 | 8.56 |
+| 8 live action | 2.41 | 2.36 | -1.29 | -1.27 | 6.55 | 6.27 |
+
+Comparing only every second pixel in "motion" as well took 0.4 ms less and lost a little
+more on the titles used for tuning (3.17 dB instead of 3.19 dB, full search 3.28 dB), so it
+is not used.
+
+The GPU time at the pace of playback says little, because the clock follows the load. The
+same scaling took 2 ms in some runs and up to 12 ms in others, and the GPU was busy for 83 %
+of the time in one run and 35 to 39 % in four others with the same program. In the slow
+state the picture with the longest delay was finished 55 ms after its turn in 95 % of the
+cases before, 43 ms with 64 lanes and 41 ms with the lighter search (one run each, whole
+pictures, scaled to 2880x2160), and 58, 37 and 32 ms in a small window. In the fast state
+it was about 26 ms before and 22 to 23 ms in most runs after. This was measured without a
+window and without decoding.
+
+Playback of the same film recording on that computer, 30 s per run, skipped pictures of
+about 1490 in the order before, after, after, before:
+
+| Window | Before | After | After | Before |
+|---|---|---|---|---|
+| 3840x2160 | 12 | 0 | 14 | 2 |
+| 960x540 | 16 | 2 | 2 | 24 |
+
+In the small window both runs after are better than both before. At 3840x2160 there is no
+difference. The statistics at the end of the runs did not show the lighter search. But the
+version before skipped 58 and 228 pictures in the same test some hours earlier, see "Film
+in interlaced video" below, so the computer was probably in the fast state this time. The
+slow state has not been compared in playback.
+
 ### HDR
 
 HDR10 and the output of RTX Video HDR are PQ codes at this point. Equal steps
@@ -613,20 +673,80 @@ others. Two of the five positions have to wait for the next frame, so
 samples are requested up to 2.5 fields earlier than without interpolation.
 
 Broadcasts also send film as whole pictures that are marked as progressive and
-shown for 3 and 2 fields in turn (18 of 171 recordings have such parts).
-CPulldownTimes recognizes their times after 4 pictures and delays the longer ones by
-half a field, so that all are 2.5 fields apart. Without that the gaps between
-the displayed pictures were 8, 17, 17, 17 and 25 ms.
+shown for 3 and 2 fields in turn (18 of 171 recordings have such parts). Some
+encoders change between both kinds all the time, a recording of a film has 41
+changes in 53 seconds. The film itself goes on there: in this recording the
+pattern was the same after all 20 interlaced parts. So CPulldownTimes counts the
+fields between the frames, and CFilmCadence goes on by 2 or 3 fields. Whole
+pictures are at positions 0 and 3 of the pattern, and get the same even times as
+in interlaced frames. The duration of a picture is a number of fields, because an
+average of the last frames is wrong after each change.
 
 The comparison has to be read back before a picture can be put together. That
 takes time from the first generated picture, and an integrated GPU may need
 several ms. So the time from the arrival of a sample until its pictures can be
 drawn is measured, and samples are requested earlier by the longest one lately,
-at most 20 ms, plus 3 ms. After 10 frames in a row that are marked as progressive the
-renderer does not wait at all, the result is read with the next frame. The
-marks alone are not enough: 17 % to 25 % of the frames after 10 and more marks
-had some combing, mostly in a few animation recordings. If the fields show that the
-pictures are spread over two frames, the renderer waits again and restores them.
+at most 20 ms, plus 3 ms. This is not enough where two samples are needed within
+one field, at one of the five positions. So the renderer waits only if the result
+decides how the frame is shown, and not longer than until the first picture is due
+(at least 2 ms). Otherwise it goes on with the expected picture, and reads the
+result with the next frame. On a slow GPU the end of a pattern may be found one
+picture too late, which can show one combed picture.
+
+On the integrated GPU of a Ryzen 7 5825U, 359 of 440 results came too late. But that is
+not what limits it: without any waiting, as many pictures were skipped (156 in both
+runs of 46 s at 3840x2160, against 112 and 144 with the deadline). The GPU itself is
+the limit. At the pace of playback it is busy for about 80 % of the time, 34 of the
+41.7 ms of each film picture, with a stand-in for the scaling to the screen. Under
+full load the same work takes 14 ms, so its clock probably stays low. The pictures
+that include the search for the motion take 18 to 35 ms and are finished up to 65 ms
+after their turn. Present() blocks then, and the next sample comes too late for its
+first picture. Four and five buffers instead of three helped in a window of 960x540
+(318 and 278 instead of 712 skipped pictures), but not at 3840x2160 (176 and 132
+instead of 156).
+
+Almost all skipped pictures at 3840x2160 follow the one that is put together from two
+frames. Timestamps show that its interpolation takes the GPU 28 ms there, about twice as
+long as that of the others. Before it the GPU finishes nothing for the renderer for about
+11 ms, otherwise it is less than 1 ms. The likely reason is the clock, which drops when
+there is less to do, see "Slow GPUs" above. The next Present() returns only after the GPU
+has finished this picture, also with free buffers. These numbers and the table below are
+from before the search became faster.
+
+So the GPU should not do anything twice or late. The source picture is converted only
+for the first picture that is drawn from it. The back buffer, which may still be in use,
+is not touched before the interpolation. And the commands are flushed as soon as a
+picture is drawn, because the driver kept them until Present(): on an RTX A4000 the GPU
+finished 17 to 20 ms after they were given. With the flush it took 1 to 3 ms in two of
+five runs, but 10 to 23 ms in the others. Skipped pictures on the Ryzen in 30 s, one run
+each:
+
+| Window | Before | Converted once, back buffer later | And flushed | With four buffers | Conversion by shaders |
+|---|---|---|---|---|---|
+| 3840x2160 | 60 | 62 | 58 | 72 | 80 |
+| 960x540 | 416 | 370 | 228 | 248 | 140 |
+
+The last two columns include the flush. The differences at 3840x2160 are not larger than
+those between equal runs. In the small window equal runs differed by up to 142 in 46 s, so
+only the gain from the flush is clear there. Some hours later the version with the flush
+skipped only 2 to 24 pictures, see "Slow GPUs" above. So only runs directly after each
+other can be compared.
+
+The result also depends on the display. With two flip buffers the GPU has to wait
+until the display no longer needs one of them before it can draw again, and the
+comparison is behind that in its queue. On an RTX A4000 with the display on, 54
+and 71 of 96 results did not come in time, in two runs of 12 seconds each. With three buffers
+it was none in both runs, with four 7 and none. So the renderer uses three while frame
+interpolation is on, HDR output already has six. None of this happens while the
+display is off, so always measure with the display on. Only the next buffer can
+be read, which has the oldest picture. So displayedImage shows the picture again first
+during a pause.
+
+It does not wait for whole pictures. These are frames with 3 and 2 fields in turn
+that are marked as progressive, or after 10 marks in a row any frames whose
+fields do not contradict. The marks alone are not enough: 17 % to 25 % of the
+frames after 10 and more marks had some combing, mostly in a few animation
+recordings.
 
 It needs the D3D11 video processor and NV12, P010 or P016.
 Single steps show deinterlaced fields as without interpolation.
@@ -652,11 +772,15 @@ steps of the same length, without drops and without going back, from memory and
 from D3D11 textures of the decoder. Where film and video follow each other, about
 5 frames are shown as deinterlaced fields until the film is found. That also happens
 after a lost sample. The clips soft24.ts and mixed.ts contain film as whole
-pictures, the second one in turn with the other kinds. "detection" delays the result of the
-comparison as a slow GPU would do, by up to 8 ms for film in interlaced frames and
-12 ms for whole pictures, and expects that no generated pictures get lost.
+pictures, the second one in turn with the other kinds. In switching.ts both kinds of
+the same film follow each other 86 times in 60 seconds. "detection" delays the
+result of the comparison by up to 14 ms as a slow GPU would do. It expects that no
+generated pictures get lost, and that the gaps between the pictures stay the same at
+the changes. matchercheck.py checks such changes as well, also without motion
+before the first one.
 
 The comparison takes 0.33 ms for each frame of 1920x1080 on an RTX A4000,
-including the wait for the result. Live television was not tested.
+including the wait for the result, if nothing else is in the queue of the GPU.
+Live television was not tested.
 
 The next step is regional or tracked history, the gain over adaptive is small.

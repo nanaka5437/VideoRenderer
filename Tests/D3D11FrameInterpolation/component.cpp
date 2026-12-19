@@ -3,7 +3,7 @@
 //   writes R10G10B10A2 pictures at these positions (0 to 1, default 0.5) between every two consecutive pictures
 // component.exe W H in.bgra
 //   measures GPU time instead
-// With "pq" before W the input is R10G10B10A2 with PQ transfer function.
+// With "pq" before W the input is R10G10B10A2 with PQ transfer function. "light" before that selects the search for slow GPUs.
 // Set D3D_DEBUG to fail on any message of the D3D11 debug layer.
 #include "../../Source/FrameInterpolator.cpp"
 #include <cstdio>
@@ -107,6 +107,40 @@ void checkSchedule()
     }
 }
 
+// The lighter search is used if pictures get lost because of the GPU, and until it is clearly faster.
+void checkEffort()
+{
+    CSearchEffort e;
+    const struct
+    {
+        const char *name;
+        double load;
+        int lost, decisions; // one of "lost" source pictures without generated ones, 0: none
+        bool light;
+    } steps[] = {{"fast", .07, 0, 4, false},        {"fast, but disturbed", .07, 3, 4, false}, {"slow, but in time", .9, 0, 4, false},
+                 {"slow", .5, 10, 1, true},         {"faster with the lighter search", .3, 0, 4, true},
+                 {"fast again", .1, 0, 1, false},   {"nothing measured", -1, 1, 4, false},     {"slow again", .4, 30, 1, true},
+                 {"no new measurements", -1, 1, 4, true}};
+    for (auto &s : steps)
+    {
+        for (int i = 0; i < s.decisions * EFFORT_PICTURES; i++)
+            if (s.lost && i % s.lost == 0)
+                e.Lost();
+            else if (s.load >= 0)
+                e.Add(s.load);
+        if (e.Light() != s.light)
+        {
+            printf("%s: wrong search\n", s.name);
+            throw E_FAIL;
+        }
+    }
+    e = {};
+    for (int i = 0; i < 400; i++) // a single long delay among short times
+        i % 50 ? e.Add(.07) : i % 100 ? e.Add(50) : e.Lost();
+    if (e.Light())
+        throw E_FAIL;
+}
+
 void bench(CFrameInterpolator &engine, std::vector<Tex2D_t> &pictures, bool pq)
 {
     CComPtr<ID3D11Query> disjoint, stamps[4];
@@ -150,15 +184,19 @@ void bench(CFrameInterpolator &engine, std::vector<Tex2D_t> &pictures, bool pq)
 int main(int argc, char **argv)
 try
 {
+    const bool light = argc > 1 && !strcmp(argv[1], "light");
+    if (light)
+        argc--, argv++;
     const bool pq = argc > 1 && !strcmp(argv[1], "pq");
     if (pq)
         argc--, argv++;
     if (argc < 4)
     {
-        puts("component [pq] W H in [out.rgb10 [position ...]]");
+        puts("component [light] [pq] W H in [out.rgb10 [position ...]]");
         return 1;
     }
     checkSchedule();
+    checkEffort();
     std::vector<float> positions;
     for (int i = 5; i < argc; i++)
         positions.push_back((float)atof(argv[i]));
@@ -172,6 +210,7 @@ try
     std::ifstream in(argv[3], std::ios::binary);
     std::vector<char> data(size_t(4) * w * h);
     CFrameInterpolator engine;
+    engine.SetLight(light);
     std::vector<Tex2D_t> pictures;
     std::ofstream out;
     if (argc > 4)
@@ -209,6 +248,18 @@ try
     }
     else
         printf("%d pictures, %d interpolated\n", count, int((count - 1) * positions.size()));
+
+    // The renderer reads these times while it goes on, here the GPU has finished.
+    double time = 0, sum = 0;
+    int times = 0;
+    for (; engine.ReadTime(ctx, time); times++)
+        sum += time;
+    if (argc == 4 || count > 4)
+    {
+        if (!times || sum <= 0 || sum > 1000 * times)
+            throw E_FAIL;
+        printf("%d search times, mean %.3f ms\n", times, sum / times);
+    }
 
     // Nothing can be interpolated with a lone picture, and a change of the size or the transfer function starts over.
     Tex2D_t *result = nullptr, other;

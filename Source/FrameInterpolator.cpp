@@ -18,6 +18,31 @@ constexpr UINT Groups(UINT size, UINT group) { return (size + group - 1) / group
 constexpr float PQ_SCALE = 2.4f;
 // 1.0 in the luma textures, enough for 10000 nits.
 constexpr float PQ_LUMA_STEPS = 600;
+
+// CSearchEffort decides after this number of source pictures, about 4 seconds.
+constexpr int EFFORT_PICTURES = 96;
+constexpr int EFFORT_LOST     = 2;
+// Parts of the time between two pictures. The lighter search takes about two thirds of the time.
+constexpr double EFFORT_SLOW  = 1 / 3.0;
+constexpr double EFFORT_FAST  = 1 / 6.0;
+}
+
+void CSearchEffort::Add(double load)
+{
+	m_load += std::min(load, 2.0); // a single delay is no reason
+	m_timed++;
+	Count();
+}
+
+void CSearchEffort::Count()
+{
+	if (++m_pictures < EFFORT_PICTURES) return;
+	if (m_timed) {
+		const double load = m_load / m_timed;
+		m_light = m_light ? load > EFFORT_FAST : load > EFFORT_SLOW && m_lost >= EFFORT_LOST;
+	}
+	m_load = 0;
+	m_timed = m_pictures = m_lost = 0;
 }
 
 bool CInterpolationSchedule::SetRates(double refreshRate, double frameRate)
@@ -76,6 +101,7 @@ void CFrameInterpolator::Reset()
 	m_cut = {};
 	m_resultUAV.Release();
 	m_result.Release();
+	for (auto& timer : m_timers) timer = {};
 	m_status = S_FALSE;
 	m_count = 0;
 	m_searched = false;
@@ -112,6 +138,15 @@ HRESULT CFrameInterpolator::Create(ID3D11Device* device, const D3D11_TEXTURE2D_D
 	const D3D11_BUFFER_DESC constants = { 16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER };
 	hr = device->CreateBuffer(&constants, nullptr, &m_constants);
 	if (FAILED(hr)) return hr;
+	for (auto& timer : m_timers) {
+		const D3D11_QUERY_DESC disjoint = { D3D11_QUERY_TIMESTAMP_DISJOINT }, timestamp = { D3D11_QUERY_TIMESTAMP };
+		hr = device->CreateQuery(&disjoint, &timer.disjoint);
+		if (FAILED(hr)) return hr;
+		hr = device->CreateQuery(&timestamp, &timer.begin);
+		if (FAILED(hr)) return hr;
+		hr = device->CreateQuery(&timestamp, &timer.end);
+		if (FAILED(hr)) return hr;
+	}
 
 	for (auto& picture : m_pictures) {
 		hr = picture.image.Create(device, desc.Format, desc.Width, desc.Height, Tex2D_DefaultShader);
@@ -182,7 +217,7 @@ void CFrameInterpolator::Unbind(ID3D11DeviceContext* ctx)
 
 void CFrameInterpolator::SetConstants(ID3D11DeviceContext* ctx, float position)
 {
-	const float constants[4] = { position, m_pq ? PQ_SCALE : 0, m_pq ? PQ_LUMA_STEPS : 255 };
+	const float constants[4] = { position, m_pq ? PQ_SCALE : 0, m_pq ? PQ_LUMA_STEPS : 255, m_finest ? 2.f : 1.f };
 	ctx->UpdateSubresource(m_constants, 0, nullptr, constants, 0, 0);
 }
 
@@ -217,6 +252,25 @@ HRESULT CFrameInterpolator::Store(ID3D11Device* device, ID3D11DeviceContext* ctx
 	return S_OK;
 }
 
+bool CFrameInterpolator::ReadTime(ID3D11DeviceContext* ctx, double& time)
+{
+	for (auto& timer : m_timers) {
+		D3D11_QUERY_DATA_TIMESTAMP_DISJOINT info;
+		UINT64 begin, end;
+		if (timer.pending
+				&& ctx->GetData(timer.disjoint, &info, sizeof(info), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK
+				&& ctx->GetData(timer.begin, &begin, sizeof(begin), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK
+				&& ctx->GetData(timer.end, &end, sizeof(end), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
+			timer.pending = false;
+			if (!info.Disjoint && info.Frequency && end > begin) {
+				time = (end - begin) * 1000.0 / info.Frequency;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 HRESULT CFrameInterpolator::Interpolate(ID3D11DeviceContext* ctx, float position, Tex2D_t** ppResult)
 {
 	*ppResult = nullptr;
@@ -225,23 +279,39 @@ HRESULT CFrameInterpolator::Interpolate(ID3D11DeviceContext* ctx, float position
 
 	const auto& a = m_pictures[m_latest ^ 1];
 	const auto& b = m_pictures[m_latest];
+	Timer* timer = nullptr;
+	if (!m_searched) {
+		m_finest = m_light ? 1 : 0;
+		timer = std::find_if(std::begin(m_timers), std::end(m_timers), [](const Timer& t) { return !t.pending; });
+		if (timer == std::end(m_timers)) {
+			timer = nullptr;
+		} else {
+			ctx->Begin(timer->disjoint);
+			ctx->End(timer->begin);
+		}
+	}
 	SetConstants(ctx, position);
 	if (!m_searched) {
 		const int last = LEVELS - 1;
 		Run(ctx, CS_Detect, 1, 1, { a.luma[last].srv, b.luma[last].srv }, m_cut.uav, nullptr, nullptr);
-		for (int i = last; i >= 0; i--) {
-			Run(ctx, i == last ? CS_SearchFirst : CS_Search, m_flow[i].w, m_flow[i].h,
+		for (int i = last; i >= m_finest; i--) {
+			Run(ctx, i == last ? CS_SearchFirst : CS_Search, Groups(m_flow[i].w, 2), m_flow[i].h,
 				{ a.luma[i].srv, b.luma[i].srv, i == last ? nullptr : m_flow[i + 1].srv.p }, nullptr, m_flow[i].uav, nullptr);
 		}
 		m_searched = true;
 	}
-	Run(ctx, CS_Motion, m_motion.w, m_motion.h, { a.luma[0].srv, b.luma[0].srv, m_flow[0].srv }, nullptr, m_motion.uav, nullptr);
+	Run(ctx, CS_Motion, Groups(m_motion.w, 4), m_motion.h, { a.luma[0].srv, b.luma[0].srv, m_flow[m_finest].srv }, nullptr, m_motion.uav, nullptr);
 	Run(ctx, CS_Compare, Groups(m_motion.w, 8), Groups(m_motion.h, 8),
 		{ a.luma[0].srv, b.luma[0].srv, m_motion.srv }, nullptr, m_difference.uav, nullptr);
 	Run(ctx, CS_Doubt, Groups(m_doubt.w, 8), Groups(m_doubt.h, 8), { nullptr, nullptr, m_difference.srv }, m_doubt.uav, nullptr, nullptr);
 	Run(ctx, CS_Synth, Groups(m_result.desc.Width, 16), Groups(m_result.desc.Height, 16),
 		{ m_doubt.srv, nullptr, m_motion.srv, m_cut.srv, a.image.pShaderResource, b.image.pShaderResource }, nullptr, nullptr, m_resultUAV);
 	Unbind(ctx);
+	if (timer) {
+		ctx->End(timer->end);
+		ctx->End(timer->disjoint);
+		timer->pending = true;
+	}
 
 	*ppResult = &m_result;
 	return S_OK;

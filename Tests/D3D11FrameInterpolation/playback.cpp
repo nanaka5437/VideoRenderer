@@ -189,7 +189,7 @@ void waitUntil(LONGLONG start, int ms)
     while (now.QuadPart < end);
 }
 
-// The film detection reads its result from a small buffer. If the GPU has not finished it yet, this takes longer.
+// The film detection reads its result from a small buffer. If it is not there at the first attempt, this takes longer.
 using MapFn = HRESULT(STDMETHODCALLTYPE *)(ID3D11DeviceContext *, ID3D11Resource *, UINT, D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE *);
 MapFn realMap = nullptr;
 std::atomic<int> readback{0}, waits{0};
@@ -202,14 +202,26 @@ HRESULT STDMETHODCALLTYPE hookedMap(ID3D11DeviceContext *ctx, ID3D11Resource *re
         buffer->GetDesc(&d);
     if (ms && type == D3D11_MAP_READ && d.ByteWidth == 16)
     {
-        LARGE_INTEGER now;
+        static ID3D11Resource *waiting = nullptr; // for this result since the first attempt
+        static LONGLONG first = 0;
+        LARGE_INTEGER now, frequency;
         QueryPerformanceCounter(&now);
-        HRESULT hr = realMap(ctx, resource, index, type, flags | D3D11_MAP_FLAG_DO_NOT_WAIT, map);
-        if (hr != DXGI_ERROR_WAS_STILL_DRAWING)
-            return hr;
-        ctx->Flush();
-        waits++;
-        waitUntil(now.QuadPart, ms);
+        QueryPerformanceFrequency(&frequency);
+        if (waiting != resource)
+        {
+            HRESULT hr = realMap(ctx, resource, index, type, flags | D3D11_MAP_FLAG_DO_NOT_WAIT, map);
+            if (hr != DXGI_ERROR_WAS_STILL_DRAWING)
+                return hr;
+            ctx->Flush();
+            waiting = resource;
+            first = now.QuadPart;
+            waits++;
+        }
+        if (flags & D3D11_MAP_FLAG_DO_NOT_WAIT && now.QuadPart < first + frequency.QuadPart * ms / 1000)
+            return DXGI_ERROR_WAS_STILL_DRAWING;
+        waitUntil(first, ms);
+        waiting = nullptr;
+        flags &= ~D3D11_MAP_FLAG_DO_NOT_WAIT;
     }
     return realMap(ctx, resource, index, type, flags, map);
 }
@@ -231,9 +243,14 @@ void hookMap(IDXGISwapChain *chain)
 
 using PresentFn = HRESULT(STDMETHODCALLTYPE *)(IDXGISwapChain *, UINT, UINT);
 PresentFn realPresent = nullptr;
+std::atomic<int> buffers{0}; // of the swap chain
+
 HRESULT STDMETHODCALLTYPE hookedPresent(IDXGISwapChain *chain, UINT interval, UINT flags)
 {
     recorder.add(chain);
+    DXGI_SWAP_CHAIN_DESC desc;
+    if (SUCCEEDED(chain->GetDesc(&desc)))
+        buffers = desc.BufferCount;
     if (readback)
         hookMap(chain);
     if (int ms = recorder.delay)
@@ -634,8 +651,8 @@ try
             CHECK(vr->GetVideoProcessorInfo(s));
             CHECK(qp->get_FramesDrawn(&drawn));
             CHECK(qp->get_FramesDroppedInRenderer(&dropped));
-            printf("%ls\ndrawn %d dropped %d\ndecoder textures %d of %d\nwaited %d times\n", s.c_str(), drawn, dropped, textures.load(), samples.load(),
-                   waits.load());
+            printf("%ls\ndrawn %d dropped %d\ndecoder textures %d of %d\nwaited %d times\nbuffers %d\n", s.c_str(), drawn, dropped, textures.load(), samples.load(),
+                   waits.load(), buffers.load());
         }
         else
         {

@@ -16,6 +16,7 @@ cbuffer Constants : register(b0)
 	float position;  // of the missing picture, from 0 = earlier to 1 = later picture
 	float pqScale;   // for pictures with PQ transfer function, otherwise 0
 	float lumaSteps; // number of 8-bit steps that 1.0 stands for in the luma textures
+	float flowScale; // motion: 1 = the vectors belong to the finest level, 2 = to the next one, because the search ended there
 };
 
 RWTexture2D<float>  lumaOut  : register(u0);
@@ -70,15 +71,17 @@ void detect(uint3 id : SV_DispatchThreadID, uint i : SV_GroupIndex)
 	if (i == 0) lumaOut[uint2(0, 0)] = (changes[0] * lumaSteps > 36 * 256) ? 1.0 : 0.0;
 }
 
-groupshared float2 costs[32];
-groupshared float4 choices[32];
+// GPUs run up to 64 lanes at once, and lanes that a group does not have stay idle. So each group handles several blocks.
+static const uint LANES = 64;
+groupshared float2 costs[LANES];
+groupshared float4 choices[LANES];
 
-// Two independent minimum searches in one workgroup, deterministic on ties.
+// Two independent minimum searches for each block, deterministic on ties. "count" lanes belong to a block, the result is in the first one.
 void reduce(uint i, uint count)
 {
 	GroupMemoryBarrierWithGroupSync();
 	for (uint n = count / 2; n > 0; n /= 2) {
-		if (i < n) {
+		if (i % count < n) {
 			if (costs[i + n].x < costs[i].x) {
 				costs[i].x = costs[i + n].x;
 				choices[i].xy = choices[i + n].xy;
@@ -98,16 +101,18 @@ static const int RANGE = 12;
 static const uint SIDE = 2 * RANGE + 1;
 
 // Test all vectors on the coarsest level, each lane every 32nd one for both directions.
-[numthreads(32, 1, 1)]
-void searchFirst(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
+[numthreads(LANES, 1, 1)]
+void searchFirst(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
+	const uint i = lane % 32;
+	const uint2 block = uint2(group.x * (LANES / 32) + lane / 32, group.y);
 	uint w, h;
 	lumaA.GetDimensions(w, h);
 	float2 inv = 1.0 / float2(w, h);
 	float2 p[16], refs[16];
 	int k;
 	[unroll] for (k = 0; k < 16; k++) {
-		p[k] = (block.xy * 8 + uint2(k % 4, k / 4) * 2 + 1) * inv;
+		p[k] = (block * 8 + uint2(k % 4, k / 4) * 2 + 1) * inv;
 		refs[k] = float2(lumaA.SampleLevel(linearClamp, p[k], 0), lumaB.SampleLevel(linearClamp, p[k], 0));
 	}
 	float2 best = 1e9;
@@ -129,22 +134,25 @@ void searchFirst(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
 			choice.zw = v;
 		}
 	}
-	costs[i] = best;
-	choices[i] = choice;
-	reduce(i, 32);
-	if (i == 0) vectors[block.xy] = choices[0];
+	costs[lane] = best;
+	choices[lane] = choice;
+	reduce(lane, 32);
+	if (i == 0) vectors[block] = choices[lane];
 }
 
+groupshared float2 refs[LANES];
 static const int2 neighbours[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
 
 // Refine the vectors of the next coarser level. Each lane tests one candidate for both directions.
-[numthreads(32, 1, 1)]
-void search(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
+[numthreads(LANES, 1, 1)]
+void search(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
+	const uint i = lane % 32;
+	const uint2 block = uint2(group.x * (LANES / 32) + lane / 32, group.y);
 	uint w, h;
 	lumaA.GetDimensions(w, h);
 	float2 inv = 1.0 / float2(w, h);
-	int2 parent = block.xy / 2;
+	int2 parent = block / 2;
 	uint pw, ph;
 	flow.GetDimensions(pw, ph);
 	float4 seed = 2 * flow[parent];
@@ -153,19 +161,21 @@ void search(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
 		v = seed + (int2(i % 5, i / 5) - 2).xyxy;
 	if (i >= 26 && i < 30)
 		v = 2 * flow[clamp(parent + neighbours[i - 26], 0, int2(pw, ph) - 1)];
+	// All candidates are compared with the same pixels.
+	float2 p = (block * 8 + uint2(i % 4, i / 4 % 4) * 2 + 1) * inv;
+	if (i < 16) refs[lane] = float2(lumaA.SampleLevel(linearClamp, p, 0), lumaB.SampleLevel(linearClamp, p, 0));
+	GroupMemoryBarrierWithGroupSync();
 	float2 err = 0;
-	[unroll] for (int k = 0; k < 16; k++) {
-		float2 p = (block.xy * 8 + uint2(k % 4, k / 4) * 2 + 1) * inv;
-		float refA = lumaA.SampleLevel(linearClamp, p, 0);
-		float refB = lumaB.SampleLevel(linearClamp, p, 0);
-		err += abs(float2(refA - lumaB.SampleLevel(linearClamp, p + v.xy * inv, 0),
-		                  refB - lumaA.SampleLevel(linearClamp, p + v.zw * inv, 0)));
+	[unroll] for (uint k = 0; k < 16; k++) {
+		p = (block * 8 + uint2(k % 4, k / 4) * 2 + 1) * inv;
+		err += abs(refs[lane - i + k] - float2(lumaB.SampleLevel(linearClamp, p + v.xy * inv, 0),
+		                                       lumaA.SampleLevel(linearClamp, p + v.zw * inv, 0)));
 	}
 	float4 penalty = abs(v - seed) * 0.11 + abs(v) * 0.035;
-	costs[i] = err * (lumaSteps / 16) + penalty.xz + penalty.yw;
-	choices[i] = v;
-	reduce(i, 32);
-	if (i == 0) vectors[block.xy] = choices[0];
+	costs[lane] = err * (lumaSteps / 16) + penalty.xz + penalty.yw;
+	choices[lane] = v;
+	reduce(lane, 32);
+	if (i == 0) vectors[block] = choices[lane];
 }
 
 float4 readFlow(float2 p, float2 grid)
@@ -175,17 +185,19 @@ float4 readFlow(float2 p, float2 grid)
 
 // The search gives the motion of blocks in A and in B. Find the motion that passes through each
 // block of the missing picture by comparing both warped pictures, and rate how far it can be trusted.
-[numthreads(16, 1, 1)]
-void motion(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
+[numthreads(LANES, 1, 1)]
+void motion(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
+	const uint i = lane % 16;
+	const uint2 block = uint2(group.x * (LANES / 16) + lane / 16, group.y);
 	uint w, h, gw, gh;
 	lumaA.GetDimensions(w, h);
 	flow.GetDimensions(gw, gh);
-	float2 inv = 1.0 / float2(w, h), grid = float2(gw, gh);
-	float2 center = block.xy * 8 + 4;
-	float4 v = flow[block.xy];
-	float2 f = readFlow(center - position * v.xy, grid).xy;
-	float2 r = -readFlow(center - (1 - position) * v.zw, grid).zw;
+	float2 inv = 1.0 / float2(w, h), grid = flowScale * float2(gw, gh);
+	float2 center = block * 8 + 4;
+	float4 v = flowScale * flow[block / uint(flowScale)];
+	float2 f = flowScale * readFlow(center - position * v.xy, grid).xy;
+	float2 r = -flowScale * readFlow(center - (1 - position) * v.zw, grid).zw;
 	float2 seed = (f + r) * 0.5;
 	float2 d = 0; // lane 15 keeps zero motion, its cost survives the reduction
 	if (i < 9) d = round(seed) + (int2(i % 3, i / 3) - 1);
@@ -197,22 +209,22 @@ void motion(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
 	if (i == 14) d = (v.xy - v.zw) * 0.5;
 	float err = 0;
 	[unroll] for (int k = 0; k < 16; k++) {
-		float2 p = block.xy * 8 + uint2(k % 4, k / 4) * 2 + 1;
+		float2 p = block * 8 + uint2(k % 4, k / 4) * 2 + 1;
 		err += abs(lumaA.SampleLevel(linearClamp, (p - position * d) * inv, 0)
 		         - lumaB.SampleLevel(linearClamp, (p + (1 - position) * d) * inv, 0));
 	}
-	costs[i] = err * (lumaSteps / 16) + 0.09 * length(d - seed) + 0.03 * length(d);
-	choices[i] = d.xyxy;
-	reduce(i, 16);
+	costs[lane] = err * (lumaSteps / 16) + 0.09 * length(d - seed) + 0.03 * length(d);
+	choices[lane] = d.xyxy;
+	reduce(lane, 16);
 	if (i == 0) {
-		float2 best = choices[0].xy;
+		float2 best = choices[lane].xy;
 		float2 left = center - position * best, right = center + (1 - position) * best;
-		float2 forward = readFlow(left, grid).xy;
-		float2 reverse = readFlow(right, grid).zw;
+		float2 forward = flowScale * readFlow(left, grid).xy;
+		float2 reverse = flowScale * readFlow(right, grid).zw;
 		float mismatch = max(length(forward - best), length(reverse + best));
 
-		float residual = max(0, costs[0].x - 0.09 * length(best - seed) - 0.03 * length(best));
-		float still = max(0, costs[15].x - 0.09 * length(seed));
+		float residual = max(0, costs[lane].x - 0.09 * length(best - seed) - 0.03 * length(best));
+		float still = max(0, costs[lane + 15].x - 0.09 * length(seed));
 		float gain = saturate((still - residual) / (still + 0.25));
 		float consistency = 1 - smoothstep(1.0, 5.0, mismatch / (1 + 0.04 * length(best)));
 		float support = smoothstep(0.03, 0.45, gain);
@@ -221,7 +233,7 @@ void motion(uint3 block : SV_GroupID, uint i : SV_GroupIndex)
 		float confidence = match * lerp(0.15, 1.0, 0.55 * consistency + 0.45 * support);
 		confidence = max(confidence, smoothstep(0.55, 0.9, gain));
 		if (any(min(left, right) < 0) || any(max(left, right) >= float2(w, h))) confidence = 0;
-		vectors[block.xy] = float4(best, confidence, length(best));
+		vectors[block] = float4(best, confidence, length(best));
 	}
 }
 
