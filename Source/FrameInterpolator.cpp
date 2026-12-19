@@ -60,6 +60,12 @@ bool CInterpolationSchedule::SetRates(double refreshRate, double frameRate)
 		num = (int)std::round(ratio * den);
 	} while (den < 40 && std::abs(num / (ratio * den) - 1) > 0.0015);
 
+	if (num <= 0) {
+		m_num = m_den = 1;
+		Restart();
+		return false;
+	}
+
 	// The frame rate is measured. Keep the fraction while it varies a little, unless a simpler one fits.
 	if (den < m_den || std::abs(m_num / (ratio * m_den) - 1) > 0.005) {
 		m_num = num;

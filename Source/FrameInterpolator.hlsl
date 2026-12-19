@@ -28,12 +28,16 @@ static const float3 lumaWeights = { 0.2126, 0.7152, 0.0722 };
 // All thresholds were tuned on SDR pictures, and blending PQ codes is too dark. The square of a PQ code is close to a gamma code.
 float3 toGamma(float3 x)
 {
-	return pqScale > 0 ? pqScale * x * x : x;
+	if (pqScale > 0) {
+		x = max(x, 0);
+		return pqScale * x * x;
+	}
+	return x;
 }
 
 float3 fromGamma(float3 x)
 {
-	return pqScale > 0 ? sqrt(x / pqScale) : x;
+	return pqScale > 0 ? sqrt(max(x, 0) / pqScale) : x;
 }
 
 // Limited range luma in 8-bit steps. PQ highlights exceed the SDR range.
@@ -257,7 +261,7 @@ void compare(uint3 id : SV_DispatchThreadID)
 		float stayed = lumaA[q] - lumaB[q];
 		sum += float2(moved * moved, stayed * stayed);
 	}
-	vectors[id.xy] = float4(sum * (lumaSteps * lumaSteps / 16), flow[id.xy].w, 0);
+	vectors[id.xy] = float4(sum / 16, flow[id.xy].w, 0);
 }
 
 // Drawings that change, objects that appear or vanish and motion beyond the search range have no correct match. The pictures
@@ -273,7 +277,7 @@ void doubt(uint3 id : SV_DispatchThreadID)
 	float3 sum = 0;
 	[unroll] for (int k = 0; k < 25; k++)
 		sum += flow[clamp(int2(id.xy) + int2(k % 5, k / 5) - 2, 0, int2(gw, gh) - 1)].xyz;
-	float2 rms = sqrt(sum.xy / 25);
+	float2 rms = sqrt(sum.xy / 25) * lumaSteps;
 	float limit = lerp(1, 0.4, smoothstep(24, 46, sum.z / 25));
 	lumaOut[id.xy] = smoothstep(6, 14, rms.x / limit) * smoothstep(0.2, 0.4, rms.x / (rms.y + 1) / limit);
 }
