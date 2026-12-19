@@ -475,10 +475,13 @@ ID3D11Texture2D* CD3D11VP::GetNextInputTexture(const D3D11_VIDEO_FRAME_FORMAT vf
 	return ppTexture ? *ppTexture : nullptr;
 }
 
-void CD3D11VP::SetInputVideoData(ID3D11Texture2D* pTexture, IMediaSample* pSample, UINT ArraySlice, const D3D11_VIDEO_FRAME_FORMAT vframeFormat)
+HRESULT CD3D11VP::SetInputVideoData(ID3D11Texture2D* pTexture, IMediaSample* pSample, UINT ArraySlice, const D3D11_VIDEO_FRAME_FORMAT vframeFormat)
 {
-	if (!m_pVideoDevice || !m_pVideoProcessorEnum || !pTexture || !m_VideoInputData.Size()) {
-		return;
+	if (!pTexture || !pSample) {
+		return E_POINTER;
+	}
+	if (!m_pVideoDevice || !m_pVideoProcessorEnum || !m_VideoInputData.Size()) {
+		return E_NOT_VALID_STATE;
 	}
 
 	if (m_VideoTextures.Size()) {
@@ -501,7 +504,7 @@ void CD3D11VP::SetInputVideoData(ID3D11Texture2D* pTexture, IMediaSample* pSampl
 		auto hr = m_pVideoDevice->CreateVideoProcessorInputView(texture, m_pVideoProcessorEnum, &inputViewDesc, &inputDecoderView);
 		DLogIf(FAILED(hr), L"CD3D11VP::SetInputVideoData() : CreateVideoProcessorInputView() failed with error {}", HR2Str(hr));
 		if (FAILED(hr) || !inputDecoderView) {
-			return;
+			return FAILED(hr) ? hr : E_FAIL;
 		}
 	}
 
@@ -525,6 +528,7 @@ void CD3D11VP::SetInputVideoData(ID3D11Texture2D* pTexture, IMediaSample* pSampl
 
 	m_VideoInputData.PushSample(pSample);
 	m_VideoInputData.SetInputView(inputDecoderView.p);
+	return S_OK;
 }
 
 void CD3D11VP::ResetFrameOrder()
@@ -996,6 +1000,11 @@ HRESULT CD3D11VP::Process(ID3D11Texture2D* pRenderTarget, const D3D11_VIDEO_FRAM
 	}
 	else if (m_VideoInputData.Size()) {
 		FillStreamData(m_VideoInputData);
+	}
+
+	if (!StreamData.pInputSurface) {
+		// The last picture was refused and there is no older one. The driver may crash without an input.
+		return E_ABORT;
 	}
 
 	hr = m_pVideoContext->VideoProcessorBlt(m_pVideoProcessor, pOutputView, StreamData.InputFrameOrField, 1, &StreamData);
