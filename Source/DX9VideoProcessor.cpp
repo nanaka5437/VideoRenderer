@@ -528,6 +528,7 @@ HRESULT CDX9VideoProcessor::InitInternal(bool bFullCreate, bool* pChangeDevice)
 		hr = m_pD3DDeviceManager->ResetDevice(m_pD3DDevEx, m_nResetTocken);
 		if (FAILED(hr)) {
 			DLog(L"CDX9VideoProcessor::InitInternal() : ResetDevice() failed with error {}", HR2Str(hr));
+			ReleaseDevice();
 			g_bInitVP = false;
 			return E_FAIL;
 		}
@@ -535,6 +536,7 @@ HRESULT CDX9VideoProcessor::InitInternal(bool bFullCreate, bool* pChangeDevice)
 		hr = m_DXVA2VP.InitVideoService(m_pD3DDevEx, m_VendorId);
 		if (FAILED(hr)) {
 			DLog(L"CDX9VideoProcessor::InitInternal() : m_DXVA2VP.InitVideoService() failed with error {}", HR2Str(hr));
+			ReleaseDevice();
 			g_bInitVP = false;
 			return E_FAIL;
 		}
@@ -552,11 +554,13 @@ HRESULT CDX9VideoProcessor::InitInternal(bool bFullCreate, bool* pChangeDevice)
 		HRESULT hr2 = m_Font3D.InitDeviceObjects(m_pD3DDevEx);
 		DLogIf(FAILED(hr2), L"m_Font3D.InitDeviceObjects() failed with error {}", HR2Str(hr2));
 		if (SUCCEEDED(hr2)) {
-			hr2 = m_StatsBackground.InitDeviceObjects(m_pD3DDevEx);
-			hr2 = m_Rect3D.InitDeviceObjects(m_pD3DDevEx);
-			hr2 = m_Underlay.InitDeviceObjects(m_pD3DDevEx);
-			hr2 = m_Lines.InitDeviceObjects(m_pD3DDevEx);
-			hr2 = m_SyncLine.InitDeviceObjects(m_pD3DDevEx);
+			if (FAILED(m_StatsBackground.InitDeviceObjects(m_pD3DDevEx))
+					|| FAILED(m_Rect3D.InitDeviceObjects(m_pD3DDevEx))
+					|| FAILED(m_Underlay.InitDeviceObjects(m_pD3DDevEx))
+					|| FAILED(m_Lines.InitDeviceObjects(m_pD3DDevEx))
+					|| FAILED(m_SyncLine.InitDeviceObjects(m_pD3DDevEx))) {
+				hr2 = E_FAIL;
+			}
 			DLogIf(FAILED(hr2), L"Geometric primitives InitDeviceObjects() failed with error {}", HR2Str(hr2));
 		}
 		ASSERT(S_OK == hr2);
@@ -626,25 +630,27 @@ HRESULT CDX9VideoProcessor::InitInternal(bool bFullCreate, bool* pChangeDevice)
 HRESULT CDX9VideoProcessor::ResetInternal()
 {
 	DLog(L"CDX9VideoProcessor::ResetInternal()");
-	HRESULT hr = S_OK;
+	HRESULT hr = E_FAIL;
 
 	g_bInitVP = true;
 
-	if (m_pFilter->m_bExclusiveScreen) {
-		ZeroMemory(&m_DisplayMode, sizeof(D3DDISPLAYMODEEX));
-		m_DisplayMode.Size = sizeof(D3DDISPLAYMODEEX);
-		hr = m_pD3DEx->GetAdapterDisplayModeEx(m_nCurrentAdapter, &m_DisplayMode, nullptr);
-		DLog(L"Display Mode: {}x{}, {}{}", m_DisplayMode.Width, m_DisplayMode.Height, m_DisplayMode.RefreshRate, (m_DisplayMode.ScanLineOrdering == D3DSCANLINEORDERING_INTERLACED) ? 'i' : 'p');
+	if (m_pD3DDevEx) {
+		if (m_pFilter->m_bExclusiveScreen) {
+			ZeroMemory(&m_DisplayMode, sizeof(D3DDISPLAYMODEEX));
+			m_DisplayMode.Size = sizeof(D3DDISPLAYMODEEX);
+			hr = m_pD3DEx->GetAdapterDisplayModeEx(m_nCurrentAdapter, &m_DisplayMode, nullptr);
+			DLog(L"Display Mode: {}x{}, {}{}", m_DisplayMode.Width, m_DisplayMode.Height, m_DisplayMode.RefreshRate, (m_DisplayMode.ScanLineOrdering == D3DSCANLINEORDERING_INTERLACED) ? 'i' : 'p');
 
-		m_d3dpp.BackBufferWidth = m_DisplayMode.Width;
-		m_d3dpp.BackBufferHeight = m_DisplayMode.Height;
-		m_d3dpp.BackBufferFormat = m_DisplayMode.Format;
-		m_d3dpp.FullScreen_RefreshRateInHz = m_DisplayMode.RefreshRate;
-		hr = m_pD3DDevEx->ResetEx(&m_d3dpp, &m_DisplayMode);
-		DLogIf(FAILED(hr), L"CDX9VideoProcessor::ResetInternal() : ResetEx(fullscreen) failed with error {}", HR2Str(hr));
-	} else {
-		hr = m_pD3DDevEx->ResetEx(&m_d3dpp, nullptr);
-		DLogIf(FAILED(hr), L"CDX9VideoProcessor::ResetInternal() : ResetEx() failed with error {}", HR2Str(hr));
+			m_d3dpp.BackBufferWidth = m_DisplayMode.Width;
+			m_d3dpp.BackBufferHeight = m_DisplayMode.Height;
+			m_d3dpp.BackBufferFormat = m_DisplayMode.Format;
+			m_d3dpp.FullScreen_RefreshRateInHz = m_DisplayMode.RefreshRate;
+			hr = m_pD3DDevEx->ResetEx(&m_d3dpp, &m_DisplayMode);
+			DLogIf(FAILED(hr), L"CDX9VideoProcessor::ResetInternal() : ResetEx(fullscreen) failed with error {}", HR2Str(hr));
+		} else {
+			hr = m_pD3DDevEx->ResetEx(&m_d3dpp, nullptr);
+			DLogIf(FAILED(hr), L"CDX9VideoProcessor::ResetInternal() : ResetEx() failed with error {}", HR2Str(hr));
+		}
 	}
 
 	if (FAILED(hr)) {
@@ -658,17 +664,20 @@ HRESULT CDX9VideoProcessor::ResetInternal()
 
 void CDX9VideoProcessor::ResizeInternal()
 {
-	HRESULT hr = m_pD3DDevEx->ResetEx(&m_d3dpp, nullptr);
+	HRESULT hr = m_pD3DDevEx ? m_pD3DDevEx->ResetEx(&m_d3dpp, nullptr) : E_FAIL;
 	if (FAILED(hr)) {
 		DLog(L"CDX9VideoProcessor::ResizeInternal() : ResetEx() failed with error {}", HR2Str(hr));
 
-		InitInternal(true, nullptr);
+		hr = InitInternal(true, nullptr);
 	}
+	m_hrThread = hr;
 }
 
 HRESULT CDX9VideoProcessor::Init(const HWND hwnd, const bool displayHdrChanged, bool* pChangeDevice/* = nullptr*/)
 {
 	CheckPointer(m_pD3DEx, E_FAIL);
+
+	CAutoLock cDeviceLock(&m_csDeviceThread);
 
 	m_hWnd = hwnd;
 
@@ -1764,6 +1773,7 @@ HRESULT CDX9VideoProcessor::SetWindowRect(const CRect& windowRect)
 				backBufH = ALIGN(backBufH, 128);
 			}
 			if (backBufW != m_d3dpp.BackBufferWidth || backBufH != m_d3dpp.BackBufferHeight) {
+				CAutoLock cDeviceLock(&m_csDeviceThread);
 				m_d3dpp.BackBufferWidth = backBufW;
 				m_d3dpp.BackBufferHeight = backBufH;
 
@@ -1773,15 +1783,17 @@ HRESULT CDX9VideoProcessor::SetWindowRect(const CRect& windowRect)
 		}
 
 		UpdateStatsByWindow();
+		UpdatePostScaleTexures();
 	}
-
-	UpdatePostScaleTexures();
 
 	return S_OK;
 }
 
 HRESULT CDX9VideoProcessor::Reset(bool)
 {
+	CAutoLock cRendererLock(&m_pFilter->m_RendererLock);
+	CAutoLock cDeviceLock(&m_csDeviceThread);
+
 	m_evReset.Set();
 	WaitForSingleObject(m_evThreadFinishJob, INFINITE);
 
@@ -2295,6 +2307,10 @@ void CDX9VideoProcessor::UpdateTexures()
 
 void CDX9VideoProcessor::UpdatePostScaleTexures()
 {
+	if (!m_pD3DDevEx || m_windowRect.IsRectEmpty()) {
+		return;
+	}
+
 	const bool needDither = (m_InternalTexFmt != D3DFMT_X8R8G8B8); // the output is always D3DFMT_X8R8G8B8
 
 	m_bFinalPass = (m_bUseDither && needDither && m_TexDither.pTexture && m_pPSFinalPass);
@@ -2998,8 +3014,15 @@ HRESULT CDX9VideoProcessor::Process(IDirect3DSurface9* pRenderTarget, const CRec
 	}
 
 	if (numSteps) {
+		const UINT requiredTex = std::min(numSteps, 2u);
+		if (m_TexsPostScale.Size() < requiredTex) {
+			return E_FAIL;
+		}
 		UINT step = 0;
 		Tex_t* pTex = m_TexsPostScale.GetFirstTex();
+		if (!pTex || !pTex->pSurface) {
+			return E_FAIL;
+		}
 		IDirect3DSurface9* pRT = pTex->pSurface;
 
 		auto StepSetting = [&]() {
