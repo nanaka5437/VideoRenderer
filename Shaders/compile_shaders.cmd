@@ -16,6 +16,7 @@ REM
 REM You should have received a copy of the GNU General Public License
 REM along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+SETLOCAL
 PUSHD %~dp0
 
 IF /I %PROCESSOR_ARCHITECTURE%==AMD64 (
@@ -40,10 +41,12 @@ where /q %fxcexe%
 IF %ERRORLEVEL% EQU 0 goto fxc_Ok
 
 CALL :SubColorText "0C" "fxc.exe not found!" & ECHO.
-EXIT /B
+POPD
+EXIT /B 1
 
 :fxc_OK
 
+SET "FAILED="
 SET workdir=..\_bin\shaders
 IF NOT EXIST "%workdir%\" MKDIR "%workdir%"
 
@@ -51,64 +54,66 @@ CALL :SubColorText "0A" "=== Compiling D3D9 shaders ===" & ECHO.
 
 SET fxc_ps3=%fxcexe% /nologo /O2 /T ps_3_0
 
-%fxc_ps3% /Fo "%workdir%\resizer_mitchell4_x.cso"        "d3d9\interpolation_spline4.hlsl" /DMETHOD=0 /DAXIS=0
-%fxc_ps3% /Fo "%workdir%\resizer_mitchell4_y.cso"        "d3d9\interpolation_spline4.hlsl" /DMETHOD=0 /DAXIS=1
-%fxc_ps3% /Fo "%workdir%\resizer_catmull4_x.cso"         "d3d9\interpolation_spline4.hlsl" /DMETHOD=1 /DAXIS=0
-%fxc_ps3% /Fo "%workdir%\resizer_catmull4_y.cso"         "d3d9\interpolation_spline4.hlsl" /DMETHOD=1 /DAXIS=1
-%fxc_ps3% /Fo "%workdir%\resizer_lanczos2_x.cso"         "d3d9\interpolation_lanczos2.hlsl" /DAXIS=0
-%fxc_ps3% /Fo "%workdir%\resizer_lanczos2_y.cso"         "d3d9\interpolation_lanczos2.hlsl" /DAXIS=1
-%fxc_ps3% /Fo "%workdir%\resizer_lanczos3_x.cso"         "d3d9\interpolation_lanczos3.hlsl" /DAXIS=0
-%fxc_ps3% /Fo "%workdir%\resizer_lanczos3_y.cso"         "d3d9\interpolation_lanczos3.hlsl" /DAXIS=1
+%fxc_ps3% /Fo "%workdir%\resizer_mitchell4_x.cso"        "d3d9\interpolation_spline4.hlsl" /DMETHOD=0 /DAXIS=0 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\resizer_mitchell4_y.cso"        "d3d9\interpolation_spline4.hlsl" /DMETHOD=0 /DAXIS=1 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\resizer_catmull4_x.cso"         "d3d9\interpolation_spline4.hlsl" /DMETHOD=1 /DAXIS=0 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\resizer_catmull4_y.cso"         "d3d9\interpolation_spline4.hlsl" /DMETHOD=1 /DAXIS=1 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\resizer_lanczos2_x.cso"         "d3d9\interpolation_lanczos2.hlsl" /DAXIS=0 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\resizer_lanczos2_y.cso"         "d3d9\interpolation_lanczos2.hlsl" /DAXIS=1 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\resizer_lanczos3_x.cso"         "d3d9\interpolation_lanczos3.hlsl" /DAXIS=0 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\resizer_lanczos3_y.cso"         "d3d9\interpolation_lanczos3.hlsl" /DAXIS=1 || SET "FAILED=1"
 
-%fxc_ps3% /Fo "%workdir%\downscaler_box_x.cso"           "d3d9\convolution.hlsl" /DFILTER=0 /DAXIS=0
-%fxc_ps3% /Fo "%workdir%\downscaler_box_y.cso"           "d3d9\convolution.hlsl" /DFILTER=0 /DAXIS=1
-%fxc_ps3% /Fo "%workdir%\downscaler_bilinear_x.cso"      "d3d9\convolution.hlsl" /DFILTER=1 /DAXIS=0
-%fxc_ps3% /Fo "%workdir%\downscaler_bilinear_y.cso"      "d3d9\convolution.hlsl" /DFILTER=1 /DAXIS=1
-%fxc_ps3% /Fo "%workdir%\downscaler_hamming_x.cso"       "d3d9\convolution.hlsl" /DFILTER=2 /DAXIS=0
-%fxc_ps3% /Fo "%workdir%\downscaler_hamming_y.cso"       "d3d9\convolution.hlsl" /DFILTER=2 /DAXIS=1
-%fxc_ps3% /Fo "%workdir%\downscaler_bicubic05_x.cso"     "d3d9\convolution.hlsl" /DFILTER=3 /DAXIS=0 /DA=-0.5
-%fxc_ps3% /Fo "%workdir%\downscaler_bicubic05_y.cso"     "d3d9\convolution.hlsl" /DFILTER=3 /DAXIS=1 /DA=-0.5
-%fxc_ps3% /Fo "%workdir%\downscaler_bicubic15_x.cso"     "d3d9\convolution.hlsl" /DFILTER=3 /DAXIS=0 /DA=-1.5
-%fxc_ps3% /Fo "%workdir%\downscaler_bicubic15_y.cso"     "d3d9\convolution.hlsl" /DFILTER=3 /DAXIS=1 /DA=-1.5
-%fxc_ps3% /Fo "%workdir%\downscaler_lanczos_x.cso"       "d3d9\convolution.hlsl" /DFILTER=4 /DAXIS=0
-%fxc_ps3% /Fo "%workdir%\downscaler_lanczos_y.cso"       "d3d9\convolution.hlsl" /DFILTER=4 /DAXIS=1
+%fxc_ps3% /Fo "%workdir%\downscaler_box_x.cso"           "d3d9\convolution.hlsl" /DFILTER=0 /DAXIS=0 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\downscaler_box_y.cso"           "d3d9\convolution.hlsl" /DFILTER=0 /DAXIS=1 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\downscaler_bilinear_x.cso"      "d3d9\convolution.hlsl" /DFILTER=1 /DAXIS=0 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\downscaler_bilinear_y.cso"      "d3d9\convolution.hlsl" /DFILTER=1 /DAXIS=1 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\downscaler_hamming_x.cso"       "d3d9\convolution.hlsl" /DFILTER=2 /DAXIS=0 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\downscaler_hamming_y.cso"       "d3d9\convolution.hlsl" /DFILTER=2 /DAXIS=1 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\downscaler_bicubic05_x.cso"     "d3d9\convolution.hlsl" /DFILTER=3 /DAXIS=0 /DA=-0.5 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\downscaler_bicubic05_y.cso"     "d3d9\convolution.hlsl" /DFILTER=3 /DAXIS=1 /DA=-0.5 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\downscaler_bicubic15_x.cso"     "d3d9\convolution.hlsl" /DFILTER=3 /DAXIS=0 /DA=-1.5 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\downscaler_bicubic15_y.cso"     "d3d9\convolution.hlsl" /DFILTER=3 /DAXIS=1 /DA=-1.5 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\downscaler_lanczos_x.cso"       "d3d9\convolution.hlsl" /DFILTER=4 /DAXIS=0 || SET "FAILED=1"
+%fxc_ps3% /Fo "%workdir%\downscaler_lanczos_y.cso"       "d3d9\convolution.hlsl" /DFILTER=4 /DAXIS=1 || SET "FAILED=1"
 
-%fxc_ps3% /Fo "%workdir%\convert_yuy2.cso"               "d3d9\convert_color.hlsl" /DC_YUY2=3
+%fxc_ps3% /Fo "%workdir%\convert_yuy2.cso"               "d3d9\convert_color.hlsl" /DC_YUY2=3 || SET "FAILED=1"
 
 CALL :SubColorText "0A" "=== Compiling D3D11 shaders ===" & ECHO.
 
 SET fxc_ps4=%fxcexe% /nologo /O2 /T ps_4_0
 
-%fxc_ps4% /Fo "%workdir%\ps_resizer_mitchell4_x.cso"     "d3d11\ps_interpolation_spline4.hlsl" /DMETHOD=0 /DAXIS=0
-%fxc_ps4% /Fo "%workdir%\ps_resizer_mitchell4_y.cso"     "d3d11\ps_interpolation_spline4.hlsl" /DMETHOD=0 /DAXIS=1
-%fxc_ps4% /Fo "%workdir%\ps_resizer_catmull4_x.cso"      "d3d11\ps_interpolation_spline4.hlsl" /DMETHOD=1 /DAXIS=0
-%fxc_ps4% /Fo "%workdir%\ps_resizer_catmull4_y.cso"      "d3d11\ps_interpolation_spline4.hlsl" /DMETHOD=1 /DAXIS=1
-%fxc_ps4% /Fo "%workdir%\ps_resizer_lanczos2_x.cso"      "d3d11\ps_interpolation_lanczos2.hlsl" /DAXIS=0
-%fxc_ps4% /Fo "%workdir%\ps_resizer_lanczos2_y.cso"      "d3d11\ps_interpolation_lanczos2.hlsl" /DAXIS=1
-%fxc_ps4% /Fo "%workdir%\ps_resizer_lanczos3_x.cso"      "d3d11\ps_interpolation_lanczos3.hlsl" /DAXIS=0
-%fxc_ps4% /Fo "%workdir%\ps_resizer_lanczos3_y.cso"      "d3d11\ps_interpolation_lanczos3.hlsl" /DAXIS=1
+%fxc_ps4% /Fo "%workdir%\ps_resizer_mitchell4_x.cso"     "d3d11\ps_interpolation_spline4.hlsl" /DMETHOD=0 /DAXIS=0 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_resizer_mitchell4_y.cso"     "d3d11\ps_interpolation_spline4.hlsl" /DMETHOD=0 /DAXIS=1 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_resizer_catmull4_x.cso"      "d3d11\ps_interpolation_spline4.hlsl" /DMETHOD=1 /DAXIS=0 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_resizer_catmull4_y.cso"      "d3d11\ps_interpolation_spline4.hlsl" /DMETHOD=1 /DAXIS=1 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_resizer_lanczos2_x.cso"      "d3d11\ps_interpolation_lanczos2.hlsl" /DAXIS=0 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_resizer_lanczos2_y.cso"      "d3d11\ps_interpolation_lanczos2.hlsl" /DAXIS=1 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_resizer_lanczos3_x.cso"      "d3d11\ps_interpolation_lanczos3.hlsl" /DAXIS=0 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_resizer_lanczos3_y.cso"      "d3d11\ps_interpolation_lanczos3.hlsl" /DAXIS=1 || SET "FAILED=1"
 
-%fxc_ps4% /Fo "%workdir%\ps_downscaler_box_x.cso"        "d3d11\ps_convolution.hlsl" /DFILTER=0 /DAXIS=0
-%fxc_ps4% /Fo "%workdir%\ps_downscaler_box_y.cso"        "d3d11\ps_convolution.hlsl" /DFILTER=0 /DAXIS=1
-%fxc_ps4% /Fo "%workdir%\ps_downscaler_bilinear_x.cso"   "d3d11\ps_convolution.hlsl" /DFILTER=1 /DAXIS=0
-%fxc_ps4% /Fo "%workdir%\ps_downscaler_bilinear_y.cso"   "d3d11\ps_convolution.hlsl" /DFILTER=1 /DAXIS=1
-%fxc_ps4% /Fo "%workdir%\ps_downscaler_hamming_x.cso"    "d3d11\ps_convolution.hlsl" /DFILTER=2 /DAXIS=0
-%fxc_ps4% /Fo "%workdir%\ps_downscaler_hamming_y.cso"    "d3d11\ps_convolution.hlsl" /DFILTER=2 /DAXIS=1
-%fxc_ps4% /Fo "%workdir%\ps_downscaler_bicubic05_x.cso"  "d3d11\ps_convolution.hlsl" /DFILTER=3 /DAXIS=0 /DA=-0.5
-%fxc_ps4% /Fo "%workdir%\ps_downscaler_bicubic05_y.cso"  "d3d11\ps_convolution.hlsl" /DFILTER=3 /DAXIS=1 /DA=-0.5
-%fxc_ps4% /Fo "%workdir%\ps_downscaler_bicubic15_x.cso"  "d3d11\ps_convolution.hlsl" /DFILTER=3 /DAXIS=0 /DA=-1.5
-%fxc_ps4% /Fo "%workdir%\ps_downscaler_bicubic15_y.cso"  "d3d11\ps_convolution.hlsl" /DFILTER=3 /DAXIS=1 /DA=-1.5
-%fxc_ps4% /Fo "%workdir%\ps_downscaler_lanczos_x.cso"    "d3d11\ps_convolution.hlsl" /DFILTER=4 /DAXIS=0
-%fxc_ps4% /Fo "%workdir%\ps_downscaler_lanczos_y.cso"    "d3d11\ps_convolution.hlsl" /DFILTER=4 /DAXIS=1
+%fxc_ps4% /Fo "%workdir%\ps_downscaler_box_x.cso"        "d3d11\ps_convolution.hlsl" /DFILTER=0 /DAXIS=0 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_downscaler_box_y.cso"        "d3d11\ps_convolution.hlsl" /DFILTER=0 /DAXIS=1 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_downscaler_bilinear_x.cso"   "d3d11\ps_convolution.hlsl" /DFILTER=1 /DAXIS=0 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_downscaler_bilinear_y.cso"   "d3d11\ps_convolution.hlsl" /DFILTER=1 /DAXIS=1 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_downscaler_hamming_x.cso"    "d3d11\ps_convolution.hlsl" /DFILTER=2 /DAXIS=0 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_downscaler_hamming_y.cso"    "d3d11\ps_convolution.hlsl" /DFILTER=2 /DAXIS=1 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_downscaler_bicubic05_x.cso"  "d3d11\ps_convolution.hlsl" /DFILTER=3 /DAXIS=0 /DA=-0.5 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_downscaler_bicubic05_y.cso"  "d3d11\ps_convolution.hlsl" /DFILTER=3 /DAXIS=1 /DA=-0.5 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_downscaler_bicubic15_x.cso"  "d3d11\ps_convolution.hlsl" /DFILTER=3 /DAXIS=0 /DA=-1.5 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_downscaler_bicubic15_y.cso"  "d3d11\ps_convolution.hlsl" /DFILTER=3 /DAXIS=1 /DA=-1.5 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_downscaler_lanczos_x.cso"    "d3d11\ps_convolution.hlsl" /DFILTER=4 /DAXIS=0 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_downscaler_lanczos_y.cso"    "d3d11\ps_convolution.hlsl" /DFILTER=4 /DAXIS=1 || SET "FAILED=1"
 
-%fxc_ps4% /Fo "%workdir%\ps_convert_yuy2.cso"            "d3d11\ps_convert_color.hlsl" /DC_YUY2=3
+%fxc_ps4% /Fo "%workdir%\ps_convert_yuy2.cso"            "d3d11\ps_convert_color.hlsl" /DC_YUY2=3 || SET "FAILED=1"
 
-%fxc_ps4% /Fo "%workdir%\ps_final_pass_10.cso"           "d3d11\ps_final_pass.hlsl" /DQUANTIZATION=1023
+%fxc_ps4% /Fo "%workdir%\ps_final_pass_10.cso"           "d3d11\ps_final_pass.hlsl" /DQUANTIZATION=1023 || SET "FAILED=1"
 
-%fxc_ps4% /Fo "%workdir%\ps_convert_bitmap_to_pq1.cso"   "d3d11\ps_convert_bitmap_to_pq.hlsl" /DSDR_PEAK_LUM=50
-%fxc_ps4% /Fo "%workdir%\ps_convert_bitmap_to_pq2.cso"   "d3d11\ps_convert_bitmap_to_pq.hlsl" /DSDR_PEAK_LUM=30
+%fxc_ps4% /Fo "%workdir%\ps_convert_bitmap_to_pq1.cso"   "d3d11\ps_convert_bitmap_to_pq.hlsl" /DSDR_PEAK_LUM=50 || SET "FAILED=1"
+%fxc_ps4% /Fo "%workdir%\ps_convert_bitmap_to_pq2.cso"   "d3d11\ps_convert_bitmap_to_pq.hlsl" /DSDR_PEAK_LUM=30 || SET "FAILED=1"
 
-EXIT /B
+POPD
+IF DEFINED FAILED EXIT /B 1
+EXIT /B 0
 
 :SubColorText
 FOR /F "tokens=1,2 delims=#" %%A IN (
