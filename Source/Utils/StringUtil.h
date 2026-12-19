@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cctype>
+#include <cwctype>
 #include <locale>
 
 //
@@ -27,12 +28,12 @@ inline void str_toupper(std::string& s)
 
 inline void str_tolower(std::wstring& s)
 {
-	std::transform(s.begin(), s.end(), s.begin(), ::tolower);
+	std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
 }
 
 inline void str_toupper(std::wstring& s)
 {
-	std::transform(s.begin(), s.end(), s.begin(), ::toupper);
+	std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towupper(c)); });
 }
 
 inline void str_tolower_all(std::wstring& s)
@@ -61,15 +62,15 @@ void str_split(const std::wstring& wstr, std::vector<std::wstring>& tokens, wcha
 
 inline std::string str_trim(const std::string_view sv)
 {
-	auto sfront = std::find_if_not(sv.begin(), sv.end(), [](int c) {return isspace(c); });
-	auto sback = std::find_if_not(sv.rbegin(), sv.rend(), [](int c) {return isspace(c); }).base();
+	auto sfront = std::find_if_not(sv.begin(), sv.end(), [](unsigned char c) { return std::isspace(c); });
+	auto sback = std::find_if_not(sv.rbegin(), sv.rend(), [](unsigned char c) { return std::isspace(c); }).base();
 	return (sback <= sfront ? std::string() : std::string(sfront, sback));
 }
 
 inline std::wstring str_trim(const std::wstring_view sv)
 {
-	auto sfront = std::find_if_not(sv.begin(), sv.end(), [](int c) {return iswspace(c); });
-	auto sback = std::find_if_not(sv.rbegin(), sv.rend(), [](int c) {return iswspace(c); }).base();
+	auto sfront = std::find_if_not(sv.begin(), sv.end(), [](wchar_t c) { return std::iswspace(c); });
+	auto sback = std::find_if_not(sv.rbegin(), sv.rend(), [](wchar_t c) { return std::iswspace(c); }).base();
 	return (sback <= sfront ? std::wstring() : std::wstring(sfront, sback));
 }
 

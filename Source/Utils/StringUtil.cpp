@@ -32,6 +32,9 @@ void str_split(const std::wstring& wstr, std::vector<std::wstring>& tokens, wcha
 
 void str_replace(std::string& s, const std::string_view from, const std::string_view to)
 {
+	if (from.empty()) {
+		return;
+	}
 	std::string str;
 	size_t pos = 0;
 	size_t pf = 0;
@@ -40,14 +43,17 @@ void str_replace(std::string& s, const std::string_view from, const std::string_
 		str.append(to);
 		pos = pf + from.size();
 	}
-	if (str.size()) {
+	if (pos > 0) {
 		str.append(s, pos);
-		s = str;
+		s = std::move(str);
 	}
 }
 
 void str_replace(std::wstring& s, const std::wstring_view from, const std::wstring_view to)
 {
+	if (from.empty()) {
+		return;
+	}
 	std::wstring str;
 	size_t pos = 0;
 	size_t pf = 0;
@@ -56,9 +62,9 @@ void str_replace(std::wstring& s, const std::wstring_view from, const std::wstri
 		str.append(to);
 		pos = pf + from.size();
 	}
-	if (str.size()) {
+	if (pos > 0) {
 		str.append(s, pos);
-		s = str;
+		s = std::move(str);
 	}
 }
 

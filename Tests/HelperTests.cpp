@@ -260,3 +260,26 @@ TEST(CopyPlaneAsIs_rows)
 		}
 	}
 }
+
+TEST(StringUtil_EdgeCases)
+{
+	std::string s = "foo bar";
+	str_replace(s, "", "x");
+	CHECK(s == "foo bar");
+	str_replace(s, "foo", "");
+	CHECK(s == " bar");
+
+	std::string only = "foo";
+	str_replace(only, "foo", "");
+	CHECK(only.empty());
+
+	std::wstring ws = L"FOO\u3042BAR";
+	str_tolower(ws);
+	CHECK(ws == L"foo\u3042bar");
+	str_toupper(ws);
+	CHECK(ws == L"FOO\u3042BAR");
+	str_replace(ws, L"FOO", L"");
+	CHECK(ws == L"\u3042BAR");
+
+	CHECK(str_trim(std::string_view(" \xC3\xA9 ")) == "\xC3\xA9");
+}

@@ -10,24 +10,24 @@
 
 inline void DLog(std::wstring_view str)
 {
-	DbgLogInfo(LOG_TRACE, 3, str.data());
+	DbgLogInfo(LOG_TRACE, 3, L"%.*s", static_cast<int>(str.size()), str.data() ? str.data() : L"");
 }
 
 inline void DLog(std::string_view str)
 {
-	DbgLogInfo(LOG_TRACE, 3, str.data());
+	DbgLogInfo(LOG_TRACE, 3, "%.*s", static_cast<int>(str.size()), str.data() ? str.data() : "");
 }
 
 template <typename... Args>
 inline void DLog(std::wformat_string<Args...> fmt, Args&&... args)
 {
-	DbgLogInfo(LOG_TRACE, 3, std::format(fmt, std::forward<Args>(args)...).c_str());
+	DbgLogInfo(LOG_TRACE, 3, L"%s", std::format(fmt, std::forward<Args>(args)...).c_str());
 }
 
 template <typename... Args>
 inline void DLog(std::format_string<Args...> fmt, Args&&... args)
 {
-	DbgLogInfo(LOG_TRACE, 3, std::format(fmt, std::forward<Args>(args)...).c_str());
+	DbgLogInfo(LOG_TRACE, 3, "%s", std::format(fmt, std::forward<Args>(args)...).c_str());
 }
 
 #define DLogIf(f,...) {if (f) DLog(__VA_ARGS__);}
