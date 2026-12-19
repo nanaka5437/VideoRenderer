@@ -75,22 +75,16 @@ DXVA2_NominalRange CDXVA2VP::ProbeDestNominalRange(const D3DFORMAT inputD3DFmt,
 	}
 
 	static DXVA2_NominalRange testedResult = DXVA2_NominalRange_Unknown;
-	{
-		static UINT      testedVendor = 0;
-		static D3DFORMAT testedD3DFmt = D3DFMT_UNKNOWN;
-		static UINT      testedExFmt  = 0;
+	static UINT               testedVendor = 0;
+	static D3DFORMAT          testedD3DFmt = D3DFMT_UNKNOWN;
+	static UINT               testedExFmt  = 0;
 
-		if (m_VendorId == testedVendor && inputD3DFmt == testedD3DFmt && inputExFmt.value == testedExFmt) {
-			// this has already been tested
-			DLog(L"CDXVA2VP::ProbeDestNominalRange() : the previous result {} is used",
-				testedResult == DXVA2_NominalRange_0_255 ? L"0-255"
-				: testedResult == DXVA2_NominalRange_16_235 ? L"16-235" : L"'default'");
-			return testedResult;
-		} else {
-			testedVendor = m_VendorId;
-			testedD3DFmt = inputD3DFmt;
-			testedExFmt  = inputExFmt.value;
-		}
+	if (m_VendorId == testedVendor && inputD3DFmt == testedD3DFmt && inputExFmt.value == testedExFmt) {
+		// this has already been tested
+		DLog(L"CDXVA2VP::ProbeDestNominalRange() : the previous result {} is used",
+			testedResult == DXVA2_NominalRange_0_255 ? L"0-255"
+			: testedResult == DXVA2_NominalRange_16_235 ? L"16-235" : L"'default'");
+		return testedResult;
 	}
 
 	// Luma is Y 200, 0xC800 in the 16 bit layouts (800 of 1023 shifted up), chroma is neutral.
@@ -247,6 +241,9 @@ DXVA2_NominalRange CDXVA2VP::ProbeDestNominalRange(const D3DFORMAT inputD3DFmt,
 		probedDestRange == DXVA2_NominalRange_0_255 ? L"0-255"
 		: probedDestRange == DXVA2_NominalRange_16_235 ? L"16-235" : L"neither, keeping the default");
 
+	testedVendor = m_VendorId;
+	testedD3DFmt = inputD3DFmt;
+	testedExFmt  = inputExFmt.value;
 	testedResult = probedDestRange;
 
 	return probedDestRange;
@@ -278,41 +275,41 @@ BOOL CDXVA2VP::CreateDXVA2VPDevice(const GUID& devguid, const DXVA2_VideoDesc& v
 	}
 #endif
 
-	if (outputFmt == D3DFMT_UNKNOWN) {
-		outputFmt = (GetBitDepth(videodesc.Format) > 8) ? D3DFMT_A2R10G10B10 : D3DFMT_X8R8G8B8;
+	D3DFORMAT selectedFmt = outputFmt;
+	if (selectedFmt == D3DFMT_UNKNOWN) {
+		selectedFmt = (GetBitDepth(videodesc.Format) > 8) ? D3DFMT_A2R10G10B10 : D3DFMT_X8R8G8B8;
 	}
 	UINT index;
 	for (index = 0; index < count; index++) {
-		if (formats[index] == outputFmt) {
+		if (formats[index] == selectedFmt) {
 			break;
 		}
 	}
-	if (index >= count && outputFmt == D3DFMT_A16B16G16R16F) {
-		outputFmt = D3DFMT_A2R10G10B10;
+	if (index >= count && selectedFmt == D3DFMT_A16B16G16R16F) {
+		selectedFmt = D3DFMT_A2R10G10B10;
 		for (index = 0; index < count; index++) {
-			if (formats[index] == outputFmt) {
+			if (formats[index] == selectedFmt) {
 				break;
 			}
 		}
 	}
-	if (index >= count && outputFmt != D3DFMT_X8R8G8B8) {
-		outputFmt = D3DFMT_X8R8G8B8;
+	if (index >= count && selectedFmt != D3DFMT_X8R8G8B8) {
+		selectedFmt = D3DFMT_X8R8G8B8;
 		for (index = 0; index < count; index++) {
-			if (formats[index] == outputFmt) {
+			if (formats[index] == selectedFmt) {
 				break;
 			}
 		}
 	}
 	CoTaskMemFree(formats);
 	if (index >= count) {
-		outputFmt = D3DFMT_UNKNOWN;
 		DLog(L"CDXVA2VP::CreateDXVA2VPDevice() : FAILED. Device doesn't support desired output format");
 		return FALSE;
 	}
-	DLog(L"CDXVA2VP::CreateDXVA2VPDevice() : select {} for output", D3DFormatToString(outputFmt));
+	DLog(L"CDXVA2VP::CreateDXVA2VPDevice() : select {} for output", D3DFormatToString(selectedFmt));
 
 	// Query video processor capabilities.
-	hr = m_pDXVA2_VPService->GetVideoProcessorCaps(devguid, &videodesc, outputFmt, &m_DXVA2VPcaps);
+	hr = m_pDXVA2_VPService->GetVideoProcessorCaps(devguid, &videodesc, selectedFmt, &m_DXVA2VPcaps);
 	if (FAILED(hr)) {
 		DLog(L"CDXVA2VP::CreateDXVA2VPDevice() : GetVideoProcessorCaps() failed with error {}", HR2Str(hr));
 		return FALSE;
@@ -340,7 +337,7 @@ BOOL CDXVA2VP::CreateDXVA2VPDevice(const GUID& devguid, const DXVA2_VideoDesc& v
 	}
 
 	// Finally create a video processor device.
-	hr = m_pDXVA2_VPService->CreateVideoProcessor(devguid, &videodesc, outputFmt, 0, &m_pDXVA2_VP);
+	hr = m_pDXVA2_VPService->CreateVideoProcessor(devguid, &videodesc, selectedFmt, 0, &m_pDXVA2_VP);
 	if (FAILED(hr)) {
 		DLog(L"CDXVA2VP::CreateDXVA2VPDevice() : CreateVideoProcessor failed with error {}", HR2Str(hr));
 		return FALSE;
@@ -382,9 +379,10 @@ BOOL CDXVA2VP::CreateDXVA2VPDevice(const GUID& devguid, const DXVA2_VideoDesc& v
 #endif
 
 	// Query ProcAmp ranges.
+	SetDefaultDXVA2ProcAmpRanges(m_DXVA2ProcAmpRanges);
 	for (UINT i = 0; i < std::size(m_DXVA2ProcAmpRanges); i++) {
 		if (m_DXVA2VPcaps.ProcAmpControlCaps & (1 << i)) {
-			hr = m_pDXVA2_VPService->GetProcAmpRange(devguid, &videodesc, outputFmt, 1 << i, &m_DXVA2ProcAmpRanges[i]);
+			hr = m_pDXVA2_VPService->GetProcAmpRange(devguid, &videodesc, selectedFmt, 1 << i, &m_DXVA2ProcAmpRanges[i]);
 			if (FAILED(hr)) {
 				DLog(L"CDXVA2VP::CreateDXVA2VPDevice() : GetProcAmpRange() failed with error {}", HR2Str(hr));
 				m_pDXVA2_VP.Release();
@@ -401,7 +399,7 @@ BOOL CDXVA2VP::CreateDXVA2VPDevice(const GUID& devguid, const DXVA2_VideoDesc& v
 	DXVA2_Fixed32 NFilterValues[6] = {};
 	if (m_DXVA2VPcaps.VideoProcessorOperations & DXVA2_VideoProcess_NoiseFilter) {
 		for (UINT i = 0; i < 6u; i++) {
-			if (S_OK == m_pDXVA2_VPService->GetFilterPropertyRange(devguid, &videodesc, outputFmt, DXVA2_NoiseFilterLumaLevel + i, &range)) {
+			if (S_OK == m_pDXVA2_VPService->GetFilterPropertyRange(devguid, &videodesc, selectedFmt, DXVA2_NoiseFilterLumaLevel + i, &range)) {
 				NFilterValues[i] = range.DefaultValue;
 			}
 		}
@@ -410,7 +408,7 @@ BOOL CDXVA2VP::CreateDXVA2VPDevice(const GUID& devguid, const DXVA2_VideoDesc& v
 	DXVA2_Fixed32 DFilterValues[6] = {};
 	if (m_DXVA2VPcaps.VideoProcessorOperations & DXVA2_VideoProcess_DetailFilter) {
 		for (UINT i = 0; i < 6u; i++) {
-			if (S_OK == m_pDXVA2_VPService->GetFilterPropertyRange(devguid, &videodesc, outputFmt, DXVA2_DetailFilterLumaLevel + i, &range)) {
+			if (S_OK == m_pDXVA2_VPService->GetFilterPropertyRange(devguid, &videodesc, selectedFmt, DXVA2_DetailFilterLumaLevel + i, &range)) {
 				DFilterValues[i] = range.DefaultValue;
 			}
 		}
@@ -434,6 +432,8 @@ BOOL CDXVA2VP::CreateDXVA2VPDevice(const GUID& devguid, const DXVA2_VideoDesc& v
 	m_BltParams.DetailFilterChroma.Level     = DFilterValues[3];
 	m_BltParams.DetailFilterChroma.Threshold = DFilterValues[4];
 	m_BltParams.DetailFilterChroma.Radius    = DFilterValues[5];
+
+	outputFmt = selectedFmt;
 
 	DLog(L"CDXVA2VP::CreateDXVA2VPDevice() : create {} processor ", GUIDtoWString(devguid));
 
@@ -632,31 +632,43 @@ HRESULT CDXVA2VP::AddMediaSampleAndSurface(IMediaSample* pSample, IDirect3DSurfa
 	return S_OK;
 }
 
+HRESULT CDXVA2VP::CreateInputSurface(IDirect3DSurface9** ppSurface)
+{
+	CheckPointer(ppSurface, E_POINTER);
+	*ppSurface = nullptr;
+	CheckPointer(m_pDXVA2_VPService, E_ABORT);
+
+	HRESULT hr = m_pDXVA2_VPService->CreateSurface(
+		m_srcWidth,
+		m_srcHeight,
+		0,
+		m_srcFormat,
+		m_DXVA2VPcaps.InputPool,
+		0,
+		DXVA2_VideoProcessorRenderTarget,
+		ppSurface,
+		nullptr
+	);
+	if (S_OK == hr) {
+		IDirect3DDevice9* pDevice = nullptr;
+		if (S_OK == (*ppSurface)->GetDevice(&pDevice)) {
+			pDevice->ColorFill(*ppSurface, nullptr, D3DCOLOR_XYUV(0, 128, 128));
+			pDevice->Release();
+		}
+	}
+	else {
+		DLog(L"CDXVA2VP::CreateInputSurface() : CreateSurface failed with error {}", HR2Str(hr));
+	}
+
+	return hr;
+}
+
 IDirect3DSurface9* CDXVA2VP::GetNextInputSurface(const UINT frameNum, const DXVA2_SampleFormat sampleFmt)
 {
 	CComPtr<IDirect3DSurface9> pSurface;
 
-	if (m_VideoSamples.Size() < m_VideoSamples.MaxSize()) {
-		HRESULT hr = m_pDXVA2_VPService->CreateSurface(
-			m_srcWidth,
-			m_srcHeight,
-			0,
-			m_srcFormat,
-			m_DXVA2VPcaps.InputPool,
-			0,
-			DXVA2_VideoProcessorRenderTarget,
-			&pSurface,
-			nullptr
-		);
-		if (S_OK == hr) {
-			IDirect3DDevice9* pDevice;
-			if (S_OK == pSurface->GetDevice(&pDevice)) {
-				hr = pDevice->ColorFill(pSurface, nullptr, D3DCOLOR_XYUV(0, 128, 128));
-				pDevice->Release();
-			}
-		}
-		else {
-			DLog(L"CDXVA2VP::GetNextInputSurface() : CreateSurface failed with error {}", HR2Str(hr));
+	if (m_VideoSamples.NeedNewInternalSurface()) {
+		if (FAILED(CreateInputSurface(&pSurface))) {
 			return nullptr;
 		}
 	}
@@ -682,10 +694,13 @@ void CDXVA2VP::SetRectangles(const CRect& srcRect, const CRect& dstRect)
 
 void CDXVA2VP::SetProcAmpValues(DXVA2_ProcAmpValues& PropValues)
 {
-	m_BltParams.ProcAmpValues.Brightness.ll = std::clamp(PropValues.Brightness.ll, m_DXVA2ProcAmpRanges[0].MinValue.ll, m_DXVA2ProcAmpRanges[0].MaxValue.ll);
-	m_BltParams.ProcAmpValues.Contrast.ll   = std::clamp(PropValues.Contrast.ll,   m_DXVA2ProcAmpRanges[1].MinValue.ll, m_DXVA2ProcAmpRanges[1].MaxValue.ll);
-	m_BltParams.ProcAmpValues.Hue.ll        = std::clamp(PropValues.Hue.ll,        m_DXVA2ProcAmpRanges[2].MinValue.ll, m_DXVA2ProcAmpRanges[2].MaxValue.ll);
-	m_BltParams.ProcAmpValues.Saturation.ll = std::clamp(PropValues.Saturation.ll, m_DXVA2ProcAmpRanges[3].MinValue.ll, m_DXVA2ProcAmpRanges[3].MaxValue.ll);
+	auto clampVal = [](LONG val, const DXVA2_ValueRange& r) {
+		return (r.MinValue.ll <= r.MaxValue.ll) ? std::clamp(val, r.MinValue.ll, r.MaxValue.ll) : r.DefaultValue.ll;
+	};
+	m_BltParams.ProcAmpValues.Brightness.ll = clampVal(PropValues.Brightness.ll, m_DXVA2ProcAmpRanges[0]);
+	m_BltParams.ProcAmpValues.Contrast.ll   = clampVal(PropValues.Contrast.ll,   m_DXVA2ProcAmpRanges[1]);
+	m_BltParams.ProcAmpValues.Hue.ll        = clampVal(PropValues.Hue.ll,        m_DXVA2ProcAmpRanges[2]);
+	m_BltParams.ProcAmpValues.Saturation.ll = clampVal(PropValues.Saturation.ll, m_DXVA2ProcAmpRanges[3]);
 	m_bUpdateFilters = true;
 }
 

@@ -132,6 +132,11 @@ public:
 		if (m_exFmt.VideoTransferFunction > DXVA2_VideoTransFunc_28) { m_exFmt.VideoTransferFunction = DXVA2_VideoTransFunc_709; }
 	}
 
+	bool NeedNewInternalSurface() const
+	{
+		return m_Location != Surface_Internal || m_Samples.size() < m_maxSize;
+	}
+
 	IDirect3DSurface9* GetNextInternalSurface(const UINT frameNum, const DXVA2_SampleFormat sampleFmt, IDirect3DSurface9* pSurface)
 	{
 		if (!m_maxSize) {
@@ -140,6 +145,9 @@ public:
 		SetLocation(Surface_Internal);
 
 		if (m_Samples.size() < m_maxSize) {
+			if (!pSurface) {
+				return nullptr;
+			}
 			m_Samples.emplace_back(DXVA2_SampleInfo{ nullptr, 0, 0, DXVA2_SampleUnknown, pSurface });
 		}
 		else if (m_Samples.size() > 1) {
@@ -241,6 +249,7 @@ public:
 	void GetVPParams(GUID& guid, DXVA2_VideoProcessorCaps& caps) { guid = m_DXVA2VPGuid; caps = m_DXVA2VPcaps; }
 
 	HRESULT AddMediaSampleAndSurface(IMediaSample* pSample, IDirect3DSurface9* pSurface, const UINT frameNum, const DXVA2_SampleFormat sampleFmt);
+	HRESULT CreateInputSurface(IDirect3DSurface9** ppSurface);
 	IDirect3DSurface9* GetNextInputSurface(const UINT frameNum, const DXVA2_SampleFormat sampleFmt);
 	void CleanSamples();
 
