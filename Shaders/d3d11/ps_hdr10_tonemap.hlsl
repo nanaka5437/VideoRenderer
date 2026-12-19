@@ -140,7 +140,8 @@ float3 ST209410Tonemap(float3 color)
 	if (displayMaxNits >= contentNits)
 		return color;
 
-	float src_min = LinearToST2084(MasteringMinLuminanceNits, 10000.0f).x;
+	float safeMin = clamp(MasteringMinLuminanceNits, 0.0f, contentNits * 0.5f);
+	float src_min = LinearToST2084(safeMin, 10000.0f).x;
 	float src_max = LinearToST2084(contentNits, 10000.0f).x;
 	float src_avg = LinearToST2084(maxFALL, 10000.0f).x;
 	float dst_min = LinearToST2084(0.0f, 10000.0f).x;
@@ -159,7 +160,7 @@ float3 ST209410Tonemap(float3 color)
 	float src_knee = (maxFALL > 0.0f) ? src_avg : lerp(src_min, src_max, def_knee);
 	src_knee = clamp(src_knee, src_knee_min, src_knee_max);
 
-	float target = (src_knee - src_min) / (src_max - src_min);
+	float target = (src_knee - src_min) / max(src_max - src_min, 1e-6f);
 	float adapted = lerp(dst_min, dst_max, target);
 
 	float tuning = 1.0f - pl_smoothstep(max_knee, def_knee, target) * pl_smoothstep(min_knee, def_knee, target);
@@ -171,7 +172,7 @@ float3 ST209410Tonemap(float3 color)
 	float out_src_knee = ST2084ToLinear(src_knee, 10000.0f).x;
 	float out_dst_knee = ST2084ToLinear(dst_knee, 10000.0f).x;
 
-	float x1 = MasteringMinLuminanceNits;
+	float x1 = safeMin;
 	float x3 = contentNits;
 	float x2 = out_src_knee;
 
@@ -202,9 +203,10 @@ float3 ST209410Tonemap(float3 color)
 
 	float x_nits = 0.2627 * color.r + 0.6780 * color.g + 0.0593 * color.b;
 
-	float y_nits = (c1 + c2 * x_nits) / (1.0f + c3 * x_nits);
+	float y_nits = max((c1 + c2 * x_nits) / max(1.0f + c3 * x_nits, 1e-6f), 0.0f);
 
 	color.rgb *= (x_nits > 0.0f) ? (y_nits / x_nits) : 1.0f;
+	color.rgb = max(color.rgb, 0.0f);
 
 	return color;
 }
@@ -276,6 +278,7 @@ float4 DolbyVisionTrims(float4 color)
 	float Y = 0.2627f * color.r + 0.6780f * color.g + 0.0593f * color.b;
 
 	color.rgb = color.rgb * pow(max((1.0f + ChromaWeight) * color.rgb / Y, 0.0f), SaturationGain);
+	color.rgb = saturate(color.rgb);
 
 	color = ST2084ToLinear(color, 10000.0f);
 	color.a = alpha;

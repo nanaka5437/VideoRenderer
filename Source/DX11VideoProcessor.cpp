@@ -1231,10 +1231,10 @@ void CDX11VideoProcessor::SetHDR10ShaderParams(float masteringMinLuminanceNits, 
 											   float maxCLL, float maxFALL,
 											   float displayMaxNits, int toneMappingType)
 {
-	if (masteringMinLuminanceNits <= 0.f) masteringMinLuminanceNits = 0.f;
 	if (masteringMaxLuminanceNits <= 10.f) masteringMaxLuminanceNits = 1000.f;
 	if (maxCLL <= 10.f) maxCLL = masteringMaxLuminanceNits;
 	if (maxFALL <= 1.f) maxFALL = maxCLL;
+	masteringMinLuminanceNits = std::clamp(masteringMinLuminanceNits, 0.f, maxCLL * 0.5f);
 	if (displayMaxNits < 100.f || displayMaxNits > 10000.f) displayMaxNits = 1000.f;
 	if (toneMappingType < 1 || toneMappingType > 7) toneMappingType = 1;
 
@@ -3409,7 +3409,7 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 									 m_DoviExtensionMetadata.L1.max_pq, m_DoviExtensionMetadata.L1.avg_pq,
 									 m_iHdrDisplayMaxNits, HdrLocalToneMappingType());
 			} else if (m_lastHdr10.bValid) {
-				SetHDR10ShaderParams(m_lastHdr10.hdr10.MinMasteringLuminance, m_lastHdr10.hdr10.MaxMasteringLuminance,
+				SetHDR10ShaderParams(m_lastHdr10.hdr10.MinMasteringLuminance / 10000.0f, m_lastHdr10.hdr10.MaxMasteringLuminance,
 									 m_lastHdr10.hdr10.MaxContentLightLevel, m_lastHdr10.hdr10.MaxFrameAverageLightLevel,
 									 m_iHdrDisplayMaxNits, m_iHdrLocalToneMappingType);
 			}
