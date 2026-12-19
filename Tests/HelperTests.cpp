@@ -158,6 +158,18 @@ TEST(CopyFrameBGR48_rows)
 	}
 }
 
+TEST(HDR10_luminance_replaces_stale_MaxCLL)
+{
+	HDR10Luminance peak;
+	peak.Update(4000, 4000);
+	peak.Update(1000, 0);
+	CHECK(peak.mastering == 1000 && peak.maxCLL == 0);
+	peak.Update(0, 700);
+	CHECK(peak.mastering == 1000 && peak.maxCLL == 700);
+	peak = {};
+	CHECK(peak.mastering == 0 && peak.maxCLL == 0);
+}
+
 //
 // v210 -> Y210. Rows are padded to 48 pixels (128 bytes); the Y210 row is width * 4 bytes.
 // The v210 component stream is Cb0 Y0 Cr0 Y1 Cb1 Y2 ..., three 10-bit components per word;
