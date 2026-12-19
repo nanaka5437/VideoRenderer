@@ -711,6 +711,7 @@ void CDX11VideoProcessor::ReleaseVP()
 	m_cnn.Reset();
 	m_cnnActive = 0;
 	m_interpolator.Reset();
+	m_interpolationSchedule = {};
 	m_searchEffort = {};
 	m_fieldMatcher.Reset();
 	m_bFilmPicture = false;
@@ -4684,6 +4685,7 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 		m_strInterpolationBypass = L"waiting";
 		m_rtSampleLead = 0;
 		m_interpolator.Reset();
+		m_interpolationSchedule = {};
 		m_searchEffort = {};
 		m_iVPScalingDelay = VPSCALING_START_DELAY;
 	}
