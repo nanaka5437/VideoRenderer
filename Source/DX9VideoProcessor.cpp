@@ -552,18 +552,18 @@ HRESULT CDX9VideoProcessor::InitInternal(bool bFullCreate, bool* pChangeDevice)
 		UpdateSubPic();
 
 		HRESULT hr2 = m_Font3D.InitDeviceObjects(m_pD3DDevEx);
-		DLogIf(FAILED(hr2), L"m_Font3D.InitDeviceObjects() failed with error {}", HR2Str(hr2));
-		if (SUCCEEDED(hr2)) {
-			if (FAILED(m_StatsBackground.InitDeviceObjects(m_pD3DDevEx))
-					|| FAILED(m_Rect3D.InitDeviceObjects(m_pD3DDevEx))
-					|| FAILED(m_Underlay.InitDeviceObjects(m_pD3DDevEx))
-					|| FAILED(m_Lines.InitDeviceObjects(m_pD3DDevEx))
-					|| FAILED(m_SyncLine.InitDeviceObjects(m_pD3DDevEx))) {
-				hr2 = E_FAIL;
-			}
-			DLogIf(FAILED(hr2), L"Geometric primitives InitDeviceObjects() failed with error {}", HR2Str(hr2));
+		// UpdateStatsByWindow uses these objects even when the overlay is hidden.
+		if (FAILED(hr2)
+				|| FAILED(hr2 = m_StatsBackground.InitDeviceObjects(m_pD3DDevEx))
+				|| FAILED(hr2 = m_Rect3D.InitDeviceObjects(m_pD3DDevEx))
+				|| FAILED(hr2 = m_Underlay.InitDeviceObjects(m_pD3DDevEx))
+				|| FAILED(hr2 = m_Lines.InitDeviceObjects(m_pD3DDevEx))
+				|| FAILED(hr2 = m_SyncLine.InitDeviceObjects(m_pD3DDevEx))) {
+			DLog(L"CDX9VideoProcessor::InitInternal() : stats initialization failed with error {}", HR2Str(hr2));
+			ReleaseDevice();
+			g_bInitVP = false;
+			return hr2;
 		}
-		ASSERT(S_OK == hr2);
 
 		SetStereo3dTransform(m_iStereo3dTransform);
 
@@ -1802,6 +1802,8 @@ HRESULT CDX9VideoProcessor::Reset(bool)
 
 HRESULT CDX9VideoProcessor::GetCurentImage(long *pDIBImage)
 {
+	CheckPointer(m_pD3DDevEx, E_ABORT);
+
 	UINT w = m_srcRectWidth;
 	UINT h = m_srcRectHeight;
 	if (m_srcAnamorphic) {
