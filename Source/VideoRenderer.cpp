@@ -738,7 +738,9 @@ void CMpcVideoRenderer::OnDisplayModeChange(const bool bReset/* = false*/)
 		~DisplayModeChangeGuard() { flag = false; }
 	} guard{ m_bDisplayModeChanging };
 
-	if (bReset) {
+	// The thread that switches the display to HDR or back holds m_RendererLock meanwhile and while it
+	// creates the new swap chain. The window must not wait for it when Windows reports that change.
+	if (bReset && !m_VideoProcessor->IsOwnDisplayChange()) {
 		CAutoLock cRendererLock(&m_RendererLock);
 
 		if (!m_VideoProcessor->IsInit()) {

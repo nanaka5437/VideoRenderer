@@ -241,6 +241,8 @@ public:
 	virtual HRESULT Reset(bool bDisplayModeChange) = 0;
 
 	virtual bool IsInit() const { return false; }
+	// Tells whether a display change comes from the renderer itself. Does not wait for any lock.
+	virtual bool IsOwnDisplayChange() { return false; }
 
 	ColorFormat_t GetColorFormat() const { return m_srcParams.cformat; }
 
