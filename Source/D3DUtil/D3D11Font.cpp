@@ -81,17 +81,33 @@ HRESULT CD3D11Font::InitDeviceObjects(ID3D11Device* pDevice, ID3D11DeviceContext
 
 	LPVOID data;
 	DWORD size;
-	EXECUTE_ASSERT(S_OK == GetDataFromResource(data, size, IDF_VS_11_SIMPLE));
-	EXECUTE_ASSERT(S_OK == m_pDevice->CreateVertexShader(data, size, nullptr, &m_pVertexShader));
+	HRESULT hr = GetDataFromResource(data, size, IDF_VS_11_SIMPLE);
+	if (SUCCEEDED(hr)) {
+		hr = m_pDevice->CreateVertexShader(data, size, nullptr, &m_pVertexShader);
+	}
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+		return hr;
+	}
 
 	static const D3D11_INPUT_ELEMENT_DESC vertexLayout[] = {
 		{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
 		{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
 	};
-	EXECUTE_ASSERT(S_OK == m_pDevice->CreateInputLayout(vertexLayout, std::size(vertexLayout), data, size, &m_pInputLayout));
+	hr = m_pDevice->CreateInputLayout(vertexLayout, std::size(vertexLayout), data, size, &m_pInputLayout);
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+		return hr;
+	}
 
-	EXECUTE_ASSERT(S_OK == GetDataFromResource(data, size, IDF_PS_11_FONT));
-	EXECUTE_ASSERT(S_OK == m_pDevice->CreatePixelShader(data, size, nullptr, &m_pPixelShader));
+	hr = GetDataFromResource(data, size, IDF_PS_11_FONT);
+	if (SUCCEEDED(hr)) {
+		hr = m_pDevice->CreatePixelShader(data, size, nullptr, &m_pPixelShader);
+	}
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+		return hr;
+	}
 
 	// create the vertex array
 	std::vector<Font11Vertex> vertices;
@@ -106,8 +122,9 @@ HRESULT CD3D11Font::InitDeviceObjects(ID3D11Device* pDevice, ID3D11DeviceContext
 	vertexBufferDesc.StructureByteStride = 0;
 	D3D11_SUBRESOURCE_DATA vertexData = { vertices.data(), 0, 0 };
 
-	HRESULT hr = m_pDevice->CreateBuffer(&vertexBufferDesc, &vertexData, &m_pVertexBuffer);
+	hr = m_pDevice->CreateBuffer(&vertexBufferDesc, &vertexData, &m_pVertexBuffer);
 	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
 		return hr;
 	}
 
@@ -147,6 +164,7 @@ HRESULT CD3D11Font::InitDeviceObjects(ID3D11Device* pDevice, ID3D11DeviceContext
 	// Create the pixel constant buffer pointer so we can access the pixel shader constant buffer from within this class.
 	hr = m_pDevice->CreateBuffer(&pixelBufferDesc, nullptr, &m_pPixelBuffer);
 	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
 		return hr;
 	}
 
@@ -161,7 +179,11 @@ HRESULT CD3D11Font::InitDeviceObjects(ID3D11Device* pDevice, ID3D11DeviceContext
 	SampDesc.ComparisonFunc = D3D11_COMPARISON_NEVER;
 	SampDesc.MinLOD = 0;
 	SampDesc.MaxLOD = D3D11_FLOAT32_MAX;
-	EXECUTE_ASSERT(S_OK == m_pDevice->CreateSamplerState(&SampDesc, &m_pSamplerState));
+	hr = m_pDevice->CreateSamplerState(&SampDesc, &m_pSamplerState);
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+		return hr;
+	}
 
 	D3D11_BLEND_DESC blendDesc = {};
 	blendDesc.RenderTarget[0].BlendEnable = TRUE;
@@ -173,6 +195,9 @@ HRESULT CD3D11Font::InitDeviceObjects(ID3D11Device* pDevice, ID3D11DeviceContext
 	blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
 	blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
 	hr = m_pDevice->CreateBlendState(&blendDesc, &m_pBlendState);
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+	}
 
 	return hr;
 }
@@ -200,33 +225,30 @@ HRESULT CD3D11Font::CreateFontBitmap(const WCHAR* strFontName, const UINT fontHe
 	if (!m_pDevice) {
 		return E_ABORT;
 	}
+	if (!strFontName) {
+		return E_POINTER;
+	}
 
-	if (m_pTexture && fontHeight == m_fontHeight && fontFlags == m_fontFlags && m_strFontName.compare(strFontName) == 0) {
+	if (m_pTexture && m_pShaderResource && fontHeight == m_fontHeight && fontFlags == m_fontFlags && m_strFontName.compare(strFontName) == 0) {
 		return S_FALSE;
 	}
 
-	m_strFontName  = strFontName;
-	m_fontHeight = fontHeight;
-	m_fontFlags  = fontFlags;
-
 	CFontBitmap fontBitmap;
 
-	HRESULT hr = fontBitmap.Initialize(m_strFontName.c_str(), m_fontHeight, m_fontFlags, m_Characters, std::size(m_Characters));
+	HRESULT hr = fontBitmap.Initialize(strFontName, fontHeight, fontFlags, m_Characters, std::size(m_Characters));
 	if (FAILED(hr)) {
 		return hr;
 	}
 
-	m_MaxCharMetric = fontBitmap.GetMaxCharMetric();
-	m_uTexWidth     = fontBitmap.GetWidth();
-	m_uTexHeight    = fontBitmap.GetHeight();
-	EXECUTE_ASSERT(S_OK == fontBitmap.GetFloatCoords((FloatRect*)&m_fTexCoords, std::size(m_Characters)));
+	const UINT uTexWidth  = fontBitmap.GetWidth();
+	const UINT uTexHeight = fontBitmap.GetHeight();
 
 	SAFE_RELEASE(m_pShaderResource);
 	SAFE_RELEASE(m_pTexture);
 
 	D3D11_TEXTURE2D_DESC texDesc;
-	texDesc.Width = m_uTexWidth;
-	texDesc.Height = m_uTexHeight;
+	texDesc.Width = uTexWidth;
+	texDesc.Height = uTexHeight;
 	texDesc.MipLevels = 1;
 	texDesc.ArraySize = 1;
 	texDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -256,7 +278,19 @@ HRESULT CD3D11Font::CreateFontBitmap(const WCHAR* strFontName, const UINT fontHe
 	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 	srvDesc.Texture2D.MipLevels = 1;
 	srvDesc.Texture2D.MostDetailedMip = 0;
-	EXECUTE_ASSERT(S_OK == m_pDevice->CreateShaderResourceView(m_pTexture, &srvDesc, &m_pShaderResource));
+	hr = m_pDevice->CreateShaderResourceView(m_pTexture, &srvDesc, &m_pShaderResource);
+	if (FAILED(hr)) {
+		SAFE_RELEASE(m_pTexture);
+		return hr;
+	}
+
+	m_strFontName   = strFontName;
+	m_fontHeight    = fontHeight;
+	m_fontFlags     = fontFlags;
+	m_MaxCharMetric = fontBitmap.GetMaxCharMetric();
+	m_uTexWidth     = uTexWidth;
+	m_uTexHeight    = uTexHeight;
+	EXECUTE_ASSERT(S_OK == fontBitmap.GetFloatCoords((FloatRect*)&m_fTexCoords, std::size(m_Characters)));
 
 	return hr;
 }
@@ -306,10 +340,11 @@ HRESULT CD3D11Font::GetTextExtent(const WCHAR* strText, SIZE* pSize)
 
 HRESULT CD3D11Font::Draw2DText(ID3D11RenderTargetView* pRenderTargetView, const SIZE& rtSize, float sx, float sy, D3DCOLOR color, const WCHAR* strText)
 {
-	if (!m_pDevice || !m_pDeviceContext) {
+	if (!m_pDevice || !m_pDeviceContext || !m_pVertexBuffer || !m_pPixelBuffer || !m_pShaderResource || !m_pInputLayout
+		|| !m_pVertexShader || !m_pPixelShader || !m_pSamplerState || !m_pBlendState || !pRenderTargetView || !strText
+		|| rtSize.cx <= 0 || rtSize.cy <= 0) {
 		return E_ABORT;
 	}
-	ASSERT(pRenderTargetView);
 
 	HRESULT hr = S_OK;
 	UINT Stride = sizeof(Font11Vertex);

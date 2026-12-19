@@ -92,6 +92,9 @@ protected:
 
 	virtual inline HRESULT DrawPrimitive()
 	{
+		if (m_Vertices.empty()) {
+			return S_FALSE;
+		}
 		return m_pDevice->DrawPrimitive(D3DPT_POINTLIST, 0, m_Vertices.size());
 	}
 
@@ -128,6 +131,9 @@ protected:
 
 	inline HRESULT DrawPrimitive() override
 	{
+		if (m_Vertices.size() < 2) {
+			return S_FALSE;
+		}
 		return m_pDevice->DrawPrimitive(D3DPT_LINELIST, 0, m_Vertices.size() / 2);
 	}
 };
@@ -144,6 +150,9 @@ protected:
 
 	inline HRESULT DrawPrimitive() override
 	{
-		return m_pDevice->DrawPrimitive(D3DPT_LINESTRIP, 0, m_Vertices.size()-1);
+		if (m_Vertices.size() < 2) {
+			return S_FALSE;
+		}
+		return m_pDevice->DrawPrimitive(D3DPT_LINESTRIP, 0, m_Vertices.size() - 1);
 	}
 };

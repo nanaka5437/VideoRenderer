@@ -71,6 +71,9 @@ HRESULT CD3D9Font::InitDeviceObjects(IDirect3DDevice9* pd3dDevice)
 	HRESULT hr = S_OK;
 
 	InvalidateDeviceObjects();
+	if (!pd3dDevice) {
+		return E_POINTER;
+	}
 
 	// Keep a local copy of the device
 	m_pd3dDevice = pd3dDevice;
@@ -82,10 +85,14 @@ HRESULT CD3D9Font::InitDeviceObjects(IDirect3DDevice9* pd3dDevice)
 	const UINT vertexBufferSize = sizeof(Font9Vertex) * MAX_NUM_VERTICES;
 	hr = m_pd3dDevice->CreateVertexBuffer(vertexBufferSize, D3DUSAGE_WRITEONLY|D3DUSAGE_DYNAMIC, 0, D3DPOOL_DEFAULT, &m_pVertexBuffer, nullptr);
 	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
 		return hr;
 	}
 
 	hr = CreateStateBlocks();
+	if (FAILED(hr)) {
+		InvalidateDeviceObjects();
+	}
 
 	return hr;
 }
@@ -95,7 +102,10 @@ HRESULT CD3D9Font::CreateStateBlocks()
 {
 	// Create the state blocks for rendering text
 	for (UINT i = 0; i < 2; i++) {
-		m_pd3dDevice->BeginStateBlock();
+		HRESULT hr = m_pd3dDevice->BeginStateBlock();
+		if (FAILED(hr)) {
+			return hr;
+		}
 
 		m_pd3dDevice->SetRenderState(D3DRS_ZENABLE, FALSE);
 		m_pd3dDevice->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
@@ -130,9 +140,12 @@ HRESULT CD3D9Font::CreateStateBlocks()
 		m_pd3dDevice->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
 
 		if (i == 0) {
-			m_pd3dDevice->EndStateBlock(&m_pStateBlockSaved);
+			hr = m_pd3dDevice->EndStateBlock(&m_pStateBlockSaved);
 		} else {
-			m_pd3dDevice->EndStateBlock(&m_pStateBlockDrawText);
+			hr = m_pd3dDevice->EndStateBlock(&m_pStateBlockDrawText);
+		}
+		if (FAILED(hr)) {
+			return hr;
 		}
 	}
 
@@ -156,34 +169,31 @@ HRESULT CD3D9Font::CreateFontBitmap(const WCHAR* strFontName, const UINT fontHei
 	if (!m_pd3dDevice) {
 		return E_ABORT;
 	}
+	if (!strFontName) {
+		return E_POINTER;
+	}
 
 	if (m_pTexture && fontHeight == m_fontHeight && fontFlags == m_fontFlags && m_strFontName.compare(strFontName) == 0) {
 		return S_FALSE;
 	}
 
-	m_strFontName  = strFontName;
-	m_fontHeight = fontHeight;
-	m_fontFlags  = fontFlags;
-
 	CFontBitmap fontBitmap;
 
-	HRESULT hr = fontBitmap.Initialize(m_strFontName.c_str(), m_fontHeight, m_fontFlags, m_Characters, std::size(m_Characters));
+	HRESULT hr = fontBitmap.Initialize(strFontName, fontHeight, fontFlags, m_Characters, std::size(m_Characters));
 	if (FAILED(hr)) {
 		return hr;
 	}
 
-	m_MaxCharMetric = fontBitmap.GetMaxCharMetric();
-	m_uTexWidth     = fontBitmap.GetWidth();
-	m_uTexHeight    = fontBitmap.GetHeight();
-	if (m_uTexWidth > m_D3DCaps.MaxTextureWidth || m_uTexHeight > m_D3DCaps.MaxTextureHeight) {
+	const UINT uTexWidth  = fontBitmap.GetWidth();
+	const UINT uTexHeight = fontBitmap.GetHeight();
+	if (uTexWidth > m_D3DCaps.MaxTextureWidth || uTexHeight > m_D3DCaps.MaxTextureHeight) {
 		return E_FAIL;
 	}
-	EXECUTE_ASSERT(S_OK == fontBitmap.GetFloatCoords((FloatRect*)&m_fTexCoords, std::size(m_Characters)));
 
 	SAFE_RELEASE(m_pTexture);
 
 	// Create a new texture for the font
-	hr = m_pd3dDevice->CreateTexture(m_uTexWidth, m_uTexHeight, 1,
+	hr = m_pd3dDevice->CreateTexture(uTexWidth, uTexHeight, 1,
 		D3DUSAGE_DYNAMIC, D3DFMT_A8L8,
 		D3DPOOL_DEFAULT, &m_pTexture, nullptr);
 	if (FAILED(hr)) {
@@ -199,11 +209,11 @@ HRESULT CD3D9Font::CreateFontBitmap(const WCHAR* strFontName, const UINT fontHei
 		hr = fontBitmap.Lock(&pSrc, uStride);
 		if (S_OK == hr) {
 			BYTE* pDst = (BYTE*)d3dlr.pBits;
-			for (UINT y = 0; y < m_uTexHeight; y++) {
+			for (UINT y = 0; y < uTexHeight; y++) {
 				uint32_t* pSrc32 = (uint32_t*)pSrc;
 				uint16_t* pDst16 = (uint16_t*)pDst;
 
-				for (UINT x = 0; x < m_uTexWidth; x++) {
+				for (UINT x = 0; x < uTexWidth; x++) {
 					*pDst16++ = A8R8G8B8toA8L8(*pSrc32++);
 				}
 				pSrc += uStride;
@@ -213,6 +223,19 @@ HRESULT CD3D9Font::CreateFontBitmap(const WCHAR* strFontName, const UINT fontHei
 		}
 		m_pTexture->UnlockRect(0);
 	}
+
+	if (FAILED(hr)) {
+		SAFE_RELEASE(m_pTexture);
+		return hr;
+	}
+
+	m_strFontName   = strFontName;
+	m_fontHeight    = fontHeight;
+	m_fontFlags     = fontFlags;
+	m_MaxCharMetric = fontBitmap.GetMaxCharMetric();
+	m_uTexWidth     = uTexWidth;
+	m_uTexHeight    = uTexHeight;
+	EXECUTE_ASSERT(S_OK == fontBitmap.GetFloatCoords((FloatRect*)&m_fTexCoords, std::size(m_Characters)));
 
 	return hr;
 }
@@ -264,7 +287,7 @@ HRESULT CD3D9Font::GetTextExtent(const WCHAR* strText, SIZE* pSize)
 // Draws 2D text. Note that sx and sy are in pixels
 HRESULT CD3D9Font::Draw2DText(float sx, float sy, const D3DCOLOR color, const WCHAR* strText, const UINT flags)
 {
-	if (m_pd3dDevice == nullptr) {
+	if (!m_pd3dDevice || !m_pStateBlockSaved || !m_pStateBlockDrawText || !m_pVertexBuffer || !m_pTexture || !strText) {
 		return E_ABORT;
 	}
 
