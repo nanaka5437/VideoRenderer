@@ -9,6 +9,7 @@
 //   readback=MS       time until the film detection can read its result, as on a slow GPU
 //   trace=FILE        write and clear the records  page=FILE           switch on in the settings page
 //   info              statistics                   registry            check loading and saving
+//   subtitleTiming    report frame duration and display rate for subtitle providers
 //   native            first command: let LAV decode on the GPU and hand over its textures
 #define wmain play_wmain // shares the graph helpers of the CNN playback test
 #include "../D3D11H264Reference/Playback/play.cpp"
@@ -16,6 +17,7 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include "resource.h"
+#include <SubRenderIntf.h>
 #include "ID3DVideoMemoryConfiguration.h"
 #include <algorithm>
 #include <memory>
@@ -643,6 +645,18 @@ try
             CHECK(seek->GetCurrentPosition(&position));
             CHECK(recorder.clock->GetTime(&now));
             recorder.save(text, now - position);
+        }
+        else if (command == L"subtitleTiming")
+        {
+            CComQIPtr<ISubRenderOptions> options(ren);
+            if (!options) throw E_NOINTERFACE;
+            ULONGLONG duration = 0;
+            double hz = 0;
+            bool doubled = false;
+            CHECK(options->GetDouble("refreshRate", &hz));
+            CHECK(options->GetUlonglong("frameRate", &duration));
+            CHECK(ex->Flt_GetBool("doubleRate", &doubled));
+            printf("Subtitle timing %d %llu %f\n", doubled, duration, hz);
         }
         else if (command == L"info")
         {

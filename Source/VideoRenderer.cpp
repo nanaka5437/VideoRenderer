@@ -715,7 +715,9 @@ void CMpcVideoRenderer::UpdateDisplayInfo()
 	MONITORINFOEXW mi = { sizeof(mi) };
 	GetMonitorInfoW(m_hMon, (MONITORINFO*)&mi);
 
-	bool ret = GetDisplayConfig(mi.szDevice, m_DisplayConfig);
+	const bool ret = GetDisplayConfig(mi.szDevice, m_DisplayConfig);
+	const auto rate = m_DisplayConfig.refreshRate;
+	m_refreshRateHz = ret && rate.Denominator ? double(rate.Numerator) / rate.Denominator : 0.0;
 	if (m_hMon == hMonPrimary) {
 		m_bPrimaryDisplay = true;
 	} else {
@@ -1915,8 +1917,8 @@ STDMETHODIMP CMpcVideoRenderer::GetUlonglong(LPCSTR field, ULONGLONG* value)
 {
 	CheckPointer(value, E_POINTER);
 	if (!strcmp(field, "frameRate")) {
-		// TODO: check it
-		*value = (REFERENCE_TIME)(10000000.0 / m_FrameStats.GetAverageFps());
+		// ISubRenderOptions uses the post-deinterlace duration in 100 ns units.
+		*value = m_FrameStats.GetAverageFrameDuration() / (m_VideoProcessor->GetDoubleRate() ? 2 : 1);
 		return S_OK;
 	}
 
@@ -1927,9 +1929,7 @@ STDMETHODIMP CMpcVideoRenderer::GetDouble(LPCSTR field, double* value)
 {
 	CheckPointer(value, E_POINTER);
 	if (!strcmp(field, "refreshRate")) {
-		// TODO: check it
-		*value = 1000.0 / m_FrameStats.GetAverageFps();
-		// hmm, calculate Refresh Time in milliseconds (not Refresh Rate)
+		*value = m_refreshRateHz.load();
 		return S_OK;
 	}
 

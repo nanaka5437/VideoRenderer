@@ -112,6 +112,7 @@ private:
 	HMONITOR m_hMon = nullptr;
 	bool m_bPrimaryDisplay = false;
 	DisplayConfig_t m_DisplayConfig = {};
+	std::atomic<double> m_refreshRateHz{0.0};
 
 	int m_Stepping = 0;
 	REFERENCE_TIME m_rtStartTime = 0;

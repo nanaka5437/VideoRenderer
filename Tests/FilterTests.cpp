@@ -11,6 +11,8 @@
 #include "stdafx.h"
 #include "TestFramework.h"
 #include "TestEnv.h"
+#include "DisplayConfig.h"
+#include <SubRenderIntf.h>
 
 namespace {
 
@@ -121,6 +123,31 @@ void CheckAllocatorCommits(const char* pattern, const ALLOCATOR_PROPERTIES& requ
 }
 
 } // namespace
+
+TEST(Filter_SubtitleTiming)
+{
+	ComInit com;
+	CComPtr<IBaseFilter> filter;
+	REQUIRE(SUCCEEDED(CreateRenderer(&filter)));
+	CComQIPtr<ISubRenderOptions> options(filter);
+	REQUIRE(options);
+	ULONGLONG duration = 0;
+	REQUIRE(options->GetUlonglong("frameRate", &duration) == S_OK);
+	CHECK_EQ(duration, 400000ULL);
+
+	double hz = -1;
+	REQUIRE(options->GetDouble("refreshRate", &hz) == S_OK);
+	std::vector<DisplayConfig_t> displays;
+	GetDisplayConfigs(displays);
+	bool found = false;
+	for (const auto& display : displays) {
+		const auto rate = display.refreshRate;
+		if (rate.Denominator && hz == double(rate.Numerator) / rate.Denominator) {
+			found = true;
+		}
+	}
+	CHECK_MSG(found || (displays.empty() && hz == 0), "Unexpected refresh rate: " + std::to_string(hz));
+}
 
 TEST(Filter_AllocatorRequirementsHaveBufferSize)
 {
