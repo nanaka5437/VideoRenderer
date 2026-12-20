@@ -19,6 +19,7 @@
  */
 
 #include "stdafx.h"
+#include <atomic>
 #include "Utils/Util.h"
 #include "XySubPicProvider.h"
 
@@ -53,12 +54,12 @@ STDMETHODIMP CXySubPicProvider::DeliverFrame(REFERENCE_TIME start, REFERENCE_TIM
 {
 	{
 		CAutoLock cAutoLock(&m_csSubFrame);
+		if (context != m_requestContext) {
+			return S_FALSE; // Late delivery from an earlier request.
+		}
 		m_rtStart = start;
 		m_rtStop = stop;
 		m_pSubFrame = subtitleFrame;
-	}
-
-	if (m_hEvtDelivered) {
 		SetEvent(m_hEvtDelivered);
 	}
 	return S_OK;
@@ -70,19 +71,28 @@ STDMETHODIMP CXySubPicProvider::RequestFrame(REFERENCE_TIME start, REFERENCE_TIM
 		return E_FAIL;
 	}
 
-	ResetEvent(m_hEvtDelivered);
-
-	HRESULT hr = E_FAIL;
-
-	if (FAILED(hr = m_pSubRenderProvider->RequestFrame(start, stop, NULL))) {
-		return hr;
+	// The provider echoes this opaque cookie, even for a frame with no subtitles.
+	// Use a process-wide sequence so that reconnecting does not reuse the last cookie.
+	static std::atomic<ULONG_PTR> sequence{0};
+	CAutoLock requestLock(&m_csSubRenderProvider);
+	LPVOID context;
+	do {
+		context = reinterpret_cast<LPVOID>(++sequence);
+	} while (!context);
+	{
+		CAutoLock frameLock(&m_csSubFrame);
+		ResetEvent(m_hEvtDelivered);
+		m_requestContext = context;
 	}
 
-	if (WaitForSingleObject(m_hEvtDelivered, timeout) != WAIT_OBJECT_0) {
-		return E_ABORT;
+	// Synchronous providers may call DeliverFrame before RequestFrame returns.
+	HRESULT hr = m_pSubRenderProvider->RequestFrame(start, stop, context);
+	if (SUCCEEDED(hr)) {
+		hr = WaitForSingleObject(m_hEvtDelivered, timeout) == WAIT_OBJECT_0 ? S_OK : E_ABORT;
 	}
-
-	return S_OK;
+	CAutoLock frameLock(&m_csSubFrame);
+	m_requestContext = nullptr;
+	return hr;
 }
 
 STDMETHODIMP CXySubPicProvider::GetID(ULONGLONG* id)
