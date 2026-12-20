@@ -4931,8 +4931,9 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 void CDX11VideoProcessor::SetRotation(int value)
 {
 	m_iRotation = value;
+	// The VP caches the angle for the next initialization, even before connection.
+	m_D3D11VP.SetRotation(static_cast<D3D11_VIDEO_PROCESSOR_ROTATION>(value / 90));
 	if (m_D3D11VP.IsReady()) {
-		m_D3D11VP.SetRotation(static_cast<D3D11_VIDEO_PROCESSOR_ROTATION>(value / 90));
 		UpdateTexures();
 	}
 }
