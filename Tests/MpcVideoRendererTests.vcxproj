@@ -64,6 +64,7 @@
     <ClCompile Include="HelperTests.cpp" />
     <ClCompile Include="AllocatorTests.cpp" />
     <ClCompile Include="FilterTests.cpp" />
+    <ClCompile Include="..\Source\DisplayConfig.cpp" />
     <ClCompile Include="RendererHookTests.cpp" />
     <ClCompile Include="Guids.cpp" />
     <ClCompile Include="..\Source\Helper.cpp" />
