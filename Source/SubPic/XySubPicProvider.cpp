@@ -85,14 +85,14 @@ STDMETHODIMP CXySubPicProvider::RequestFrame(REFERENCE_TIME start, REFERENCE_TIM
 	return S_OK;
 }
 
-STDMETHODIMP CXySubPicProvider::GetID(ULONGLONG* id)
+STDMETHODIMP CXySubPicProvider::GetBitmapInfo(ULONGLONG* id, POINT* position)
 {
 	CComPtr<ISubRenderFrame> pSubFrame;
 	{
 		CAutoLock cAutoLock(&m_csSubFrame);
 		pSubFrame = m_pSubFrame;
 	}
-	return pSubFrame ? pSubFrame->GetBitmap(0, id, NULL, NULL, NULL, NULL) : E_FAIL;
+	return pSubFrame ? pSubFrame->GetBitmap(0, id, position, NULL, NULL, NULL) : E_FAIL;
 }
 
 // ISubPicProvider

@@ -29,7 +29,6 @@
 
 CXySubPicQueueNoThread::CXySubPicQueueNoThread(ISubPicAllocator* pAllocator, HRESULT* phr)
 	: CSubPicQueueNoThread(false, pAllocator, phr)
-	, m_llSubId(0)
 {
 }
 
@@ -43,7 +42,7 @@ STDMETHODIMP CXySubPicQueueNoThread::Invalidate(REFERENCE_TIME rtInvalidate)
 {
 	{
 		CAutoLock cAutoLock(&m_csLock);
-		m_llSubId = 0;
+		m_bitmapKey.reset();
 	}
 	return __super::Invalidate(rtInvalidate);
 }
@@ -63,12 +62,12 @@ STDMETHODIMP_(bool) CXySubPicQueueNoThread::LookupSubPic(REFERENCE_TIME rtNow, b
 	GetSubPicProvider(&pSubPicProvider);
 	CComQIPtr<IXyCompatProvider> pXySubPicProvider(pSubPicProvider);
 
-	ULONGLONG lastSubId = 0;
+	std::optional<BitmapKey> lastKey;
 	{
 		CAutoLock cAutoLock(&m_csLock);
 
 		pSubPic = m_pSubPic;
-		lastSubId = m_llSubId;
+		lastKey = m_bitmapKey;
 	}
 
 	if (pXySubPicProvider) {
@@ -80,8 +79,8 @@ STDMETHODIMP_(bool) CXySubPicQueueNoThread::LookupSubPic(REFERENCE_TIME rtNow, b
 
 		HRESULT hr = pXySubPicProvider->RequestFrame(rtStart, rtStop, (DWORD)(1000.0 / fps));
 		if (SUCCEEDED(hr)) {
-			ULONGLONG id;
-			hr = pXySubPicProvider->GetID(&id);
+			BitmapKey key;
+			hr = pXySubPicProvider->GetBitmapInfo(&key.first, &key.second);
 			if (SUCCEEDED(hr)) {
 				bool	bAllocSubPic = !pSubPic;
 				SIZE	MaxTextureSize, VirtualSize;
@@ -102,6 +101,13 @@ STDMETHODIMP_(bool) CXySubPicQueueNoThread::LookupSubPic(REFERENCE_TIME rtNow, b
 
 				SUBTITLE_TYPE sType = pSubPicProvider->GetType();
 
+				const bool reuse = !bAllocSubPic && lastKey == key;
+				if (!reuse) {
+					// A failed render may leave a cleared or partially written surface.
+					CAutoLock cAutoLock(&m_csLock);
+					m_bitmapKey.reset();
+				}
+
 				if (bAllocSubPic) {
 					CAutoLock cAutoLock(&m_csLock);
 
@@ -114,7 +120,7 @@ STDMETHODIMP_(bool) CXySubPicQueueNoThread::LookupSubPic(REFERENCE_TIME rtNow, b
 					pSubPic = m_pSubPic;
 				}
 
-				if (!bAllocSubPic && lastSubId == id) { // same subtitle as last time
+				if (reuse) {
 					pSubPic->SetStop(rtStop);
 					ppSubPic = pSubPic;
 				}
@@ -130,13 +136,13 @@ STDMETHODIMP_(bool) CXySubPicQueueNoThread::LookupSubPic(REFERENCE_TIME rtNow, b
 					if (SUCCEEDED(hr)) {
 						ppSubPic = pSubPic;
 						CAutoLock cAutoLock(&m_csLock);
-						m_llSubId = id;
+						m_bitmapKey = key;
 					}
 				}
 				else if (SUCCEEDED(RenderTo(pSubPic, rtStart, rtStop, fps, true))) {
 					ppSubPic = pSubPic;
 					CAutoLock cAutoLock(&m_csLock);
-					m_llSubId = id;
+					m_bitmapKey = key;
 				}
 
 				if (ppSubPic) {

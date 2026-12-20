@@ -21,12 +21,16 @@
 
 #pragma once
 
+#include <optional>
+
 #include "SubPicQueueImpl.h"
 #include "XySubPicProvider.h"
 
 class CXySubPicQueueNoThread : public CSubPicQueueNoThread
 {
-	ULONGLONG m_llSubId;
+	// Render() writes the bitmap at its absolute position in the surface.
+	using BitmapKey = std::pair<ULONGLONG, CPoint>;
+	std::optional<BitmapKey> m_bitmapKey;
 
 public:
 	CXySubPicQueueNoThread(ISubPicAllocator* pAllocator, HRESULT* phr);

@@ -24,12 +24,12 @@
 #include <SubRenderIntf.h>
 
 
-interface __declspec(uuid("63679E0A-93AB-4656-AF40-589E4E985991"))
+interface __declspec(uuid("937A3A9B-364D-4F77-9F43-27285FE6B407"))
 IXyCompatProvider :
 public IUnknown {
 	STDMETHOD(RequestFrame)(REFERENCE_TIME start, REFERENCE_TIME stop, DWORD timeout) PURE;
 	STDMETHOD(DeliverFrame)(REFERENCE_TIME start, REFERENCE_TIME stop, LPVOID context, ISubRenderFrame * subtitleFrame) PURE;
-	STDMETHOD(GetID)(ULONGLONG * id) PURE;
+	STDMETHOD(GetBitmapInfo)(ULONGLONG* id, POINT* position) PURE;
 };
 
 class CXySubPicProvider
@@ -57,7 +57,7 @@ public:
 
 	STDMETHODIMP DeliverFrame(REFERENCE_TIME start, REFERENCE_TIME stop, LPVOID context, ISubRenderFrame* subtitleFrame);
 	STDMETHODIMP RequestFrame(REFERENCE_TIME start, REFERENCE_TIME stop, DWORD timeout);
-	STDMETHODIMP GetID(ULONGLONG* id);
+	STDMETHODIMP GetBitmapInfo(ULONGLONG* id, POINT* position);
 
 	// ISubPicProvider
 
