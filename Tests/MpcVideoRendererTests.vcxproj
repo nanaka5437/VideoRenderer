@@ -70,6 +70,7 @@
     <ClCompile Include="FilterTests.cpp" />
     <ClCompile Include="..\Source\DisplayConfig.cpp" />
     <ClCompile Include="RendererHookTests.cpp" />
+    <ClCompile Include="SubtitleDeliveryTests.cpp" />
     <ClCompile Include="Guids.cpp" />
     <ClCompile Include="..\Source\SubPic\XySubPicProvider.cpp" />
     <ClCompile Include="..\Source\Helper.cpp" />

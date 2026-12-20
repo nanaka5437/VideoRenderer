@@ -46,6 +46,7 @@ class CXySubPicProvider
 	REFERENCE_TIME  m_rtStop;
 
 	HANDLE m_hEvtDelivered;
+	LPVOID m_requestContext = nullptr;
 public:
 	CXySubPicProvider(ISubRenderProvider* provider);
 	virtual ~CXySubPicProvider();
