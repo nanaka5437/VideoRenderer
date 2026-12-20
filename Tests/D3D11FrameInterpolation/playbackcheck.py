@@ -398,6 +398,16 @@ def stills():
     print("paused, stepped and snapshot pictures are identical to playback without interpolation")
 
 
+def procamp():
+    play("p30.ts", "pause", "dib=neutral.dib")
+    text = play("p30.ts", "brightness=45", "pause", "dib=bright.dib", "stop",
+                "hardware=0", "hardware=1", "pause", "info", "dib=recreated.dib")
+    assert "VideoProcessor  : D3D11" in text, text
+    expected = capture("bright.dib")
+    assert expected.mean() > capture("neutral.dib").mean()
+    np.testing.assert_array_equal(capture("recreated.dib"), expected)
+
+
 def superres():
     # The video processor scales while nothing can be interpolated, and shaders do it otherwise.
     for source, scaler in (("i30.ts", 1), ("p24.ts", 0)):
