@@ -1,5 +1,6 @@
 // Plays a clip through LAV and the renderer and records every picture handed to Present().
 // playback.exe renderer.ax LAV-x64-folder clip width height command...
+//   prerotate         first command: rotate 180 before connecting    rotate=N   rotate after connecting
 //   on off            frame interpolation          vp=0|1 upscaling=N stats=0|1  other settings
 //   run pause stop    graph state                  wait=MS             keep running
 //   seek=PERCENT      of the duration              step                one frame
@@ -519,6 +520,8 @@ try
     cfg.bHdrPassthrough = false;
     cfg.bFrameInterpolation = false;
     vr->SetSettings(cfg);
+    if (!wcscmp(argv[6], L"prerotate"))
+        CHECK(ex->Flt_SetInt("rotation", 180));
     connect(graph, src, dec);
     connect(graph, dec, ren);
     hookReceive(ren);
@@ -543,6 +546,10 @@ try
             cfg.bFrameInterpolation = command == L"on";
             vr->SetSettings(cfg);
         }
+        else if (command == L"prerotate")
+            continue;
+        else if (command == L"rotate")
+            CHECK(ex->Flt_SetInt("rotation", number));
         else if (command == L"vp")
         {
             cfg.bVPScaling = number != 0;

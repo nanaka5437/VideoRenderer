@@ -361,6 +361,16 @@ def bypasses():
         assert "Frame interpolation: on" in text
 
 
+def rotation():
+    text = play("p30.ts", "prerotate", "pause", "info", "dib=before.dib")
+    assert "VideoProcessor  : D3D11" in text, text
+    play("p30.ts", "rotate=180", "pause", "dib=after.dib")
+    play("p30.ts", "pause", "dib=normal.dib")
+    expected = capture("after.dib")
+    assert not np.array_equal(expected, capture("normal.dib"))
+    np.testing.assert_array_equal(capture("before.dib"), expected)
+
+
 def stills():
     for scaling in (2, 6):  # Catmull-Rom, CNN Lite
         for size in ((960, 540), (1280, 720), (1920, 1080)):
