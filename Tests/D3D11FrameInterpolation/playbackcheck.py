@@ -426,6 +426,17 @@ def hdr():
     slowed("delay", 20, "p24.ts", 24000 / 1001, .4, HDR)
 
 
+def subtitle_timing():
+    for source, doubled in (("p30.ts", False), ("i30.ts", True)):
+        text = play(source, "pause", "step", "step", "subtitleTiming", "info")
+        flag, duration, hz = line(text, "Subtitle timing").split()[-3:]
+        assert bool(int(flag)) == doubled, text
+        assert abs(int(duration) - 10_000_000 / (FAST if doubled else TV)) <= 1, text
+        display = line(text, "Display:")
+        rate = display.split(" Hz")[0].split()[-1].rstrip("i")
+        assert abs(float(hz) - float(rate)) < .001, text
+
+
 def transitions():
     # Nothing may be interpolated across a seek, and the pictures may never go back after a pause.
     text = play("p30.ts", "on", "run", "wait=2500", "pause", "trace=a.csv", "wait=300", "dib=p.dib", "run", "wait=1500",
