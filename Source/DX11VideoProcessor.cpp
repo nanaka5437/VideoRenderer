@@ -2378,6 +2378,9 @@ HRESULT CDX11VideoProcessor::InitializeD3D11VP(const FmtConvParams_t& params, co
 	m_srcDXGIFormat  = dxgiFormat;
 	m_pCopyPlaneFn   = GetCopyPlaneFunction(params, VP_D3D11);
 
+	// A new processor starts at driver defaults and may have different filter ranges.
+	m_D3D11VP.SetProcAmpValues(&m_DXVA2ProcAmpValues);
+
 	DLog(L"CDX11VideoProcessor::InitializeD3D11VP() completed successfully");
 
 	return S_OK;

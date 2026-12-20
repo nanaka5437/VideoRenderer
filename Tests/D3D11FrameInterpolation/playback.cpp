@@ -7,6 +7,7 @@
 //   hdr=0|1 rtx=0|1   passthrough, RTX Video HDR   superres=N          Super Resolution
 //   delay=MS          extra time per Present()     upstream=MS         extra time before every sample
 //   readback=MS       time until the film detection can read its result, as on a slow GPU
+//   brightness=N      ProcAmp brightness            hardware=0|1        toggle hardware video processing
 //   trace=FILE        write and clear the records  page=FILE           switch on in the settings page
 //   info              statistics                   registry            check loading and saving
 //   native            first command: let LAV decode on the GPU and hand over its textures
@@ -14,6 +15,10 @@
 #include "../D3D11H264Reference/Playback/play.cpp"
 #undef wmain
 #include <d3d11.h>
+#include <mfapi.h>
+#include <evr.h>
+#include <evr9.h>
+#pragma comment(lib, "mfuuid.lib")
 #include <dxgi1_2.h>
 #include "resource.h"
 #include "ID3DVideoMemoryConfiguration.h"
@@ -546,6 +551,22 @@ try
         else if (command == L"vp")
         {
             cfg.bVPScaling = number != 0;
+            vr->SetSettings(cfg);
+        }
+        else if (command == L"brightness")
+        {
+            CComQIPtr<IMFGetService> service(ren);
+            CComPtr<IMFVideoProcessor> processor;
+            if (!service) throw E_NOINTERFACE;
+            CHECK(service->GetService(MR_VIDEO_MIXER_SERVICE, IID_PPV_ARGS(&processor)));
+            DXVA2_ProcAmpValues values = {};
+            values.Brightness.Value = static_cast<SHORT>(number);
+            CHECK(processor->SetProcAmpValues(DXVA2_ProcAmp_Brightness, &values));
+        }
+        else if (command == L"hardware")
+        {
+            bool enabled = number != 0;
+            cfg.VPFmts = {enabled, enabled, enabled, enabled};
             vr->SetSettings(cfg);
         }
         else if (command == L"stats")
