@@ -63,9 +63,14 @@
     <ClCompile Include="main.cpp" />
     <ClCompile Include="HelperTests.cpp" />
     <ClCompile Include="AllocatorTests.cpp" />
+    <ClCompile Include="SubtitlePositionTests.cpp" />
+    <ClCompile Include="..\Source\SubPic\SubPicImpl.cpp" />
+    <ClCompile Include="..\Source\SubPic\SubPicQueueImpl.cpp" />
+    <ClCompile Include="..\Source\SubPic\XySubPicQueueImpl.cpp" />
     <ClCompile Include="FilterTests.cpp" />
     <ClCompile Include="RendererHookTests.cpp" />
     <ClCompile Include="Guids.cpp" />
+    <ClCompile Include="..\Source\SubPic\XySubPicProvider.cpp" />
     <ClCompile Include="..\Source\Helper.cpp" />
     <ClCompile Include="..\Source\csputils.cpp" />
     <ClCompile Include="..\Source\CustomAllocator.cpp" />
