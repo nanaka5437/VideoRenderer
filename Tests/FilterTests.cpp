@@ -13,6 +13,7 @@
 #include "TestEnv.h"
 #include "DisplayConfig.h"
 #include <SubRenderIntf.h>
+#include "FilterInterfaces.h"
 
 namespace {
 
@@ -147,6 +148,40 @@ TEST(Filter_SubtitleTiming)
 		}
 	}
 	CHECK_MSG(found || (displays.empty() && hz == 0), "Unexpected refresh rate: " + std::to_string(hz));
+}
+
+// The setting is saved to the registry of the current user, so the test restores it.
+TEST(Filter_FrameInterpolationSwitch)
+{
+	ComInit com;
+	CComPtr<IExFilterConfig> config;
+	// only one instance may exist at a time
+	const auto recreate = [&config]() {
+		config.Release();
+		CComPtr<IBaseFilter> filter;
+		return SUCCEEDED(CreateRenderer(&filter)) && SUCCEEDED(filter.QueryInterface(&config));
+	};
+	REQUIRE(recreate());
+
+	bool initial = false;
+	REQUIRE(config->Flt_GetBool("frameInterpolation", &initial) == S_OK);
+	bool active = true;
+	CHECK(config->Flt_GetBool("frameInterpolationActive", &active) == S_OK);
+	CHECK(!active); // nothing is played
+	CHECK(config->Flt_SetBool("frameInterpolationActive", true) == E_INVALIDARG);
+
+	for (const bool value : { !initial, initial }) {
+		CHECK(config->Flt_SetBool("frameInterpolation", value) == S_OK);
+		bool current = !value;
+		CHECK(config->Flt_GetBool("frameInterpolation", &current) == S_OK);
+		CHECK_EQ(current, value);
+
+		// a new instance reads the saved setting
+		REQUIRE(recreate());
+		current = !value;
+		CHECK(config->Flt_GetBool("frameInterpolation", &current) == S_OK);
+		CHECK_EQ(current, value);
+	}
 }
 
 TEST(Filter_AllocatorRequirementsHaveBufferSize)

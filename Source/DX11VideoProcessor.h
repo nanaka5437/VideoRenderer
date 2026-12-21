@@ -391,6 +391,7 @@ public:
 	HRESULT ProcessSample(IMediaSample* pSample) override;
 	REFERENCE_TIME GetSampleLead() override { return m_rtSampleLead; }
 	bool IsGeneratedPictureShown() override { return m_bGeneratedPictureShown; }
+	bool IsFrameInterpolationActive() override { return m_bFrameInterpolation && !m_strInterpolationBypass.load(); }
 	HRESULT CopySample(IMediaSample* pSample);
 	const wchar_t* GetInterpolationBypass(const REFERENCE_TIME rtPictureDur, const bool bFilm);
 	bool DetectFilm(IMediaSample* pSample, const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur, const REFERENCE_TIME rtFieldDur);
