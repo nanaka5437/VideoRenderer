@@ -74,6 +74,8 @@ interface __declspec(uuid("37CBDF10-D65E-4E5A-8F37-40E0C8EA1695")) IExFilterConf
 // networkTimeout  int   BaseSplitter      set/get  2000...20000 milliseconds (reserved)
 // version         int64 MpcVideoRenderer  get      0.3.3.886 or newer
 // statsEnable     bool  MpcVideoRenderer  set/get  true/false
+// frameInterpolation        bool  MpcVideoRenderer  set/get  true/false (saved to the settings)
+// frameInterpolationActive  bool  MpcVideoRenderer  get      true if pictures are being interpolated now
 // cmd_redraw      bool  MpcVideoRenderer  set      true
 // playbackState   int   MpcVideoRenderer  get      0-State_Stopped, 1-State_Paused, 2-State_Running
 // rotation        int   MpcVideoRenderer  get      0, 90, 180, 270 (reserved)

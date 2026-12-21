@@ -1532,6 +1532,16 @@ STDMETHODIMP CMpcVideoRenderer::Flt_GetBool(LPCSTR field, bool* value)
 		return S_OK;
 	}
 
+	if (!strcmp(field, "frameInterpolation")) {
+		*value = m_Sets.bFrameInterpolation;
+		return S_OK;
+	}
+
+	if (!strcmp(field, "frameInterpolationActive")) {
+		*value = m_VideoProcessor->IsFrameInterpolationActive();
+		return S_OK;
+	}
+
 	return E_INVALIDARG;
 }
 
@@ -1627,6 +1637,23 @@ STDMETHODIMP CMpcVideoRenderer::Flt_SetBool(LPCSTR field, bool value)
 		SaveSettings();
 		if (m_filterState != State_Running) {
 			Redraw();
+		}
+		return S_OK;
+	}
+
+	if (!strcmp(field, "frameInterpolation")) {
+		CAutoLock cRendererLock(&m_RendererLock);
+
+		if (value != m_Sets.bFrameInterpolation) {
+			Settings_t sets = m_Sets;
+			sets.bFrameInterpolation = value;
+			SetSettings(sets);
+
+			// Save only this setting, other ones may have been changed by another process.
+			CRegKey key;
+			if (ERROR_SUCCESS == key.Create(HKEY_CURRENT_USER, OPT_REGKEY_VIDEORENDERER)) {
+				key.SetDWORDValue(OPT_FrameInterpolation, value);
+			}
 		}
 		return S_OK;
 	}

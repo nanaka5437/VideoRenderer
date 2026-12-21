@@ -232,6 +232,8 @@ public:
 	virtual REFERENCE_TIME GetSampleLead() { return 0; }
 	// The latest sample was not shown itself, but a picture generated for a time shortly before it.
 	virtual bool IsGeneratedPictureShown() { return false; }
+	// True while pictures are generated between the source ones, i.e. frame interpolation is enabled and nothing prevents it.
+	virtual bool IsFrameInterpolationActive() { return false; }
 	virtual HRESULT Render(int field, const REFERENCE_TIME frameStartTime) = 0;
 	virtual HRESULT FillBlack() = 0;
 
