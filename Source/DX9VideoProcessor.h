@@ -227,6 +227,8 @@ private:
 
 	void DrawSubtitles(IDirect3DSurface9* pRenderTarget);
 	HRESULT Process(IDirect3DSurface9* pRenderTarget, const CRect& srcRect, const CRect& dstRect, const bool second);
+	// Draws the current picture, or only black, and all that belongs on top of it into the back buffer, without presenting it.
+	HRESULT DrawBackBuffer(const bool bDrawFrame);
 
 	HRESULT TextureCopy(IDirect3DTexture9* pTexture);
 	HRESULT TextureCopyRect(IDirect3DTexture9* pTexture, const CRect& srcRect, const CRect& dstRect,
