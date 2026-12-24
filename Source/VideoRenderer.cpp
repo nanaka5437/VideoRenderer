@@ -749,6 +749,10 @@ void CMpcVideoRenderer::OnDisplayModeChange(const bool bReset/* = false*/)
 
 		m_hMon = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
 		UpdateDisplayInfo();
+
+		if (m_State == State_Paused) {
+			Redraw(); // a new swap chain is empty
+		}
 	} else {
 		m_hMon = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
 		UpdateDisplayInfo();
@@ -772,6 +776,10 @@ void CMpcVideoRenderer::OnWindowMove()
 			m_hMon = hMon;
 			UpdateDisplayInfo();
 			m_VideoProcessor->UpdateStatsByDisplay();
+
+			if (m_State == State_Paused) {
+				Redraw(); // a new swap chain is empty
+			}
 		}
 	}
 }
@@ -1439,9 +1447,6 @@ STDMETHODIMP_(void) CMpcVideoRenderer::SetSettings(const Settings_t& setings)
 	m_VideoProcessor->Configure(m_Sets);
 
 	if (m_State == State_Paused) {
-		if (!m_bValidBuffer && m_pMediaSample) {
-			DoRenderSample(m_pMediaSample);
-		}
 		Redraw();
 	}
 }
@@ -2026,6 +2031,12 @@ CComPtr<ISubPic> CMpcVideoRenderer::GetSubPic(REFERENCE_TIME rtStart)
 HRESULT CMpcVideoRenderer::Redraw()
 {
 	CAutoLock cRendererLock(&m_RendererLock);
+
+	if (!m_bValidBuffer && m_State == State_Paused && m_pMediaSample) {
+		// The video processor was initialized again and is empty. No other sample comes before the playback continues.
+		DoRenderSample(m_pMediaSample);
+	}
+
 	const auto bDrawFrame = m_bValidBuffer && m_filterState != State_Stopped;
 
 	HRESULT hr = S_OK;
