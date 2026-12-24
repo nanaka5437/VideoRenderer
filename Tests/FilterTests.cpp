@@ -223,3 +223,81 @@ TEST(Filter_SoftwareDecoderPatternCommits)
 	props.cbPrefix = 0;
 	CheckAllocatorCommits("software decoder pattern", props);
 }
+
+namespace {
+
+// Upstream filter that offers a 64x48 NV12 frame with this rcSource. It is only connected and never runs.
+class SourceRectFilter final : public CBaseFilter {
+	class Pin final : public CBaseOutputPin {
+	public:
+		CMediaType type;
+		Pin(CBaseFilter* filter, CCritSec* lock, HRESULT* hr) : CBaseOutputPin(L"Pin", filter, lock, hr, L"Out") {}
+		HRESULT CheckMediaType(const CMediaType* mt) override { return *mt == type ? S_OK : VFW_E_TYPE_NOT_ACCEPTED; }
+		HRESULT DecideBufferSize(IMemAllocator* allocator, ALLOCATOR_PROPERTIES* props) override {
+			*props = { 1, (long)type.GetSampleSize(), 1, 0 };
+			ALLOCATOR_PROPERTIES actual;
+			return allocator->SetProperties(props, &actual);
+		}
+	};
+	CCritSec m_lock;
+	HRESULT m_hr = S_OK;
+public:
+	Pin pin;
+	SourceRectFilter(const RECT& rcSource) : CBaseFilter(L"Source", nullptr, &m_lock, GUID_NULL), pin(this, &m_lock, &m_hr) {
+		CMediaType& mt = pin.type;
+		mt.SetType(&MEDIATYPE_Video);
+		mt.SetSubtype(&MEDIASUBTYPE_NV12);
+		mt.SetFormatType(&FORMAT_VideoInfo2);
+		auto vih2 = (VIDEOINFOHEADER2*)mt.AllocFormatBuffer(sizeof(VIDEOINFOHEADER2));
+		*vih2 = {};
+		vih2->rcSource = rcSource;
+		vih2->bmiHeader = { sizeof(BITMAPINFOHEADER), 64, 48, 1, 12, MAKEFOURCC('N', 'V', '1', '2'), 64 * 48 * 3 / 2 };
+		mt.SetSampleSize(vih2->bmiHeader.biSizeImage);
+	}
+	int GetPinCount() override { return 1; }
+	CBasePin* GetPin(int n) override { return n ? nullptr : &pin; }
+};
+
+} // namespace
+
+TEST(Filter_SourceRectStaysInsideFrame)
+{
+	ComInit com;
+	CComPtr<IBaseFilter> renderer;
+	REQUIRE(SUCCEEDED(CreateRenderer(&renderer)));
+	CComPtr<IPin> input;
+	REQUIRE(SUCCEEDED(GetInputPin(renderer, &input)));
+	CComQIPtr<IBasicVideo> video(renderer);
+	REQUIRE(video);
+
+	const struct { const char* name; RECT source, expected; } cases[] = {
+		{ "none",       { 0, 0, 0, 0 },        { 0, 0, 64, 48 } },
+		{ "cropped",    { 8, 8, 40, 32 },      { 8, 8, 40, 32 } },
+		{ "empty",      { 8, 8, 8, 8 },        { 0, 0, 64, 48 } }, // was a division by zero
+		{ "reversed",   { 64, 48, 0, 0 },      { 0, 0, 64, 48 } },
+		{ "too large",  { 0, 0, 128, 96 },     { 0, 0, 64, 48 } },
+		{ "outside",    { 128, 96, 192, 144 }, { 0, 0, 64, 48 } },
+	};
+	for (const auto& c : cases) {
+		auto filter = new SourceRectFilter(c.source);
+		CComPtr<IBaseFilter> source(filter);
+
+		HRESULT hr = E_FAIL;
+		unsigned long exception = 0;
+		const bool returned = tf::RunGuarded([&] { hr = filter->pin.Connect(input, &filter->pin.type); }, &exception);
+		CHECK_MSG(returned, std::string(c.name) + ": exception " + Hr(exception));
+		if (FAILED(hr) && &c == cases) {
+			return; // no graphics device that can show video
+		}
+		CHECK_MSG(SUCCEEDED(hr), std::string(c.name) + ": connecting failed: " + Hr(hr));
+		REQUIRE(SUCCEEDED(hr));
+
+		long left = 0, top = 0, width = 0, height = 0;
+		CHECK_EQ(video->GetSourcePosition(&left, &top, &width, &height), S_OK);
+		const RECT used = { left, top, left + width, top + height };
+		CHECK_MSG(EqualRect(&used, &c.expected), std::format("{}: {},{} {}x{}", c.name, left, top, width, height));
+
+		input->Disconnect();
+		filter->pin.Disconnect();
+	}
+}
