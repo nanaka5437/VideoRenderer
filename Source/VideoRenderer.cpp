@@ -1416,6 +1416,8 @@ STDMETHODIMP CMpcVideoRenderer::GetPages(CAUUID* pPages)
 
 STDMETHODIMP CMpcVideoRenderer::GetVideoProcessorInfo(std::wstring& str)
 {
+	CAutoLock cRendererLock(&m_RendererLock);
+
 	return m_VideoProcessor->GetVPInfo(str);
 }
 
