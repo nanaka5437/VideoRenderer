@@ -601,6 +601,11 @@ HRESULT CD3D11VP::CheckColorSpaceNew(
 	const bool fullrange = (exFmt.NominalRange == DXVA2_NominalRange_0_255);
 	bool isG2084 = false;
 
+	if (fullrange && (exFmt.VideoTransferFunction == MFVideoTransFunc_2084 || (bHdrPassthrough && exFmt.VideoTransferFunction == MFVideoTransFunc_HLG))) {
+		// The G2084 color spaces exist only for limited range YCbCr. The shaders have to convert this video.
+		return E_FAIL;
+	}
+
 	cstype_input = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 	cstype_output = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 
