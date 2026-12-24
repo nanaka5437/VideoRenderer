@@ -2113,6 +2113,7 @@ void CDX9VideoProcessor::Configure(const Settings_t& config)
 		if (m_DXVA2VP.IsReady()) {
 			// update m_DXVA2OutputFmt
 			EXECUTE_ASSERT(S_OK == InitializeDXVA2VP(m_srcParams, m_srcWidth, m_srcHeight));
+			m_pFilter->m_bValidBuffer = false; // the new input surfaces are empty
 		}
 		UpdateTexures();
 		UpdatePostScaleTexures();
