@@ -662,14 +662,9 @@ HRESULT CD3D11VP::CheckColorSpaceNew(
 				: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601;
 		}
 		else { // DXVA2_VideoTransferMatrix_BT709 and other
-			if (exFmt.VideoTransferFunction == DXVA2_VideoTransFunc_sRGB) {
-				cstype_input = DXGI_COLOR_SPACE_YCBCR_STUDIO_G24_LEFT_P709;
-			}
-			else { // DXVA2_VideoTransFunc_22  and other
-				cstype_input = fullrange
-					? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
-					: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
-			}
+			cstype_input = fullrange
+				? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
+				: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
 		}
 	}
 
@@ -680,14 +675,9 @@ HRESULT CD3D11VP::CheckColorSpaceNew(
 				: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601;
 		}
 		else { // DXVA2_VideoTransferMatrix_BT709 and other
-			if (exFmt.VideoTransferFunction == DXVA2_VideoTransFunc_sRGB) {
-				cstype_input = DXGI_COLOR_SPACE_YCBCR_STUDIO_G24_LEFT_P709;
-			}
-			else { // DXVA2_VideoTransFunc_22  and other
-				cstype_input = fullrange
-					? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
-					: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
-			}
+			cstype_input = fullrange
+				? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
+				: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
 		}
 		cstype_output = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 
