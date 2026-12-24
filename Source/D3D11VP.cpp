@@ -604,7 +604,10 @@ HRESULT CD3D11VP::CheckColorSpaceNew(
 	cstype_input = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 	cstype_output = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 
-	if (bHdrPassthrough) {
+	// SDR video comes here with HDR passthrough only if RTX Video HDR is going to convert it.
+	const bool bSourceHDR = (exFmt.VideoTransferFunction == MFVideoTransFunc_2084 || exFmt.VideoTransferFunction == MFVideoTransFunc_HLG);
+
+	if (bHdrPassthrough && bSourceHDR) {
 		cstype_input = (exFmt.VideoChromaSubsampling == DXVA2_VideoChromaSubsampling_Cosited)
 			? DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_TOPLEFT_P2020
 			: DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020;
@@ -713,6 +716,11 @@ HRESULT CD3D11VP::CheckColorSpaceNew(
 
 	DLogIf(SUCCEEDED(hr), L"CD3D11VP::CheckColorSpaceNew() : VideoProcessor supports {}({}) -> {}({})",
 		DXGIFormatToString(inputFormat), (int)cstype_input, DXGIFormatToString(outputFormat), (int)cstype_output);
+
+	if (bHdrPassthrough && !bSourceHDR) {
+		// The driver reports the conversion from SDR to PQ as not supported, although RTX Video HDR does it. So set it after the check.
+		cstype_output = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+	}
 
 	return hr;
 }
