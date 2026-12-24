@@ -4263,7 +4263,8 @@ HRESULT CDX11VideoProcessor::Reset(bool bDisplayModeChange)
 		}
 	}
 
-	if ((m_bHdrPassthrough || m_bHdrLocalToneMapping) && SourceIsHDR()) {
+	// RTX Video HDR turns SDR video into HDR output
+	if ((m_bHdrPassthrough || m_bHdrLocalToneMapping) && (SourceIsHDR() || m_bVPRTXVideoHDR)) {
 		MONITORINFOEXW mi = { sizeof(mi) };
 		GetMonitorInfoW(MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO*)&mi);
 		DisplayConfig_t displayConfig = {};
@@ -4275,15 +4276,24 @@ HRESULT CDX11VideoProcessor::Reset(bool bDisplayModeChange)
 
 				if (m_pFilter->m_inputMT.IsValid()) {
 					ReleaseSwapChain();
+					m_bVPUseRTXVideoHDR = false;
 
+					HRESULT hr = S_OK;
 					if (m_iSwapEffect == SWAPEFFECT_Discard && !displayConfig.HDREnabled()) {
-						m_pFilter->Init(true);
+						hr = m_pFilter->Init(true);
 					} else {
-						Init(m_hWnd, true);
+						hr = Init(m_hWnd, true);
+					}
+
+					if (SUCCEEDED(hr) && !SourceIsHDR()) {
+						// InitSwapChain() has done this only for HDR video. It switches RTX Video HDR on, if the display allows it now.
+						InitMediaType(&m_pFilter->m_inputMT);
 					}
 				}
 			}
 		}
+	} else {
+		FillDisplayParams(); // the settings or the video may ask for HDR output later
 	}
 
 	return S_OK;
