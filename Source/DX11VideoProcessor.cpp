@@ -4852,17 +4852,20 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 	if (changeWindow) {
 		ReleaseSwapChain();
 		EXECUTE_ASSERT(S_OK == m_pFilter->Init(true));
-
-		if (changeHDR && (SourceIsHDR() || m_bVPUseRTXVideoHDR || m_bVPRTXVideoHDR) || m_iHdrToggleDisplay) {
-			m_srcVideoTransferFunction = 0;
-			InitMediaType(&m_pFilter->m_inputMT);
+		if (!m_pDevice) {
+			return;
 		}
-		return;
 	}
 
-	if (changeHDR) {
+	// The cases below end with InitMediaType(), which applies every setting but this one.
+	if (changeResizeStats) {
+		UpdateStatsByWindow();
+		UpdateStatsByDisplay();
+	}
+
+	if (changeHDR || (changeWindow && m_iHdrToggleDisplay)) {
 		if (SourceIsHDR() || m_bVPUseRTXVideoHDR || m_bVPRTXVideoHDR || m_iHdrToggleDisplay) {
-			if (m_iSwapEffect == SWAPEFFECT_Discard) {
+			if (m_iSwapEffect == SWAPEFFECT_Discard && !changeWindow) {
 				ReleaseSwapChain();
 				m_pFilter->Init(true);
 			}
@@ -4925,11 +4928,6 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 
 	if (changeNumTextures) {
 		UpdatePostScaleTexures();
-	}
-
-	if (changeResizeStats) {
-		UpdateStatsByWindow();
-		UpdateStatsByDisplay();
 	}
 
 	if (changeSuperRes) {
