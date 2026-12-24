@@ -890,7 +890,7 @@ HRESULT GetShaderConvertColor(
 			"color = LinearToST2084(color, 10000.0);\n"
 		);
 	}
-	else if (bBT2020Primaries) {
+	else if (bBT2020Primaries && !pDoviMetadata) { // the Dolby Vision conversion above ends with PQ
 		std::string toLinear;
 		switch (exFmt.VideoTransferFunction) {
 		case DXVA2_VideoTransFunc_10:   toLinear = "//nothing\n";                  break;
