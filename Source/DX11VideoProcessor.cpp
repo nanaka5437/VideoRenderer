@@ -4902,6 +4902,7 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 		if (m_D3D11VP.IsReady()) {
 			// update m_D3D11OutputFmt
 			EXECUTE_ASSERT(S_OK == InitializeD3D11VP(m_srcParams, m_srcWidth, m_srcHeight, &m_pFilter->m_inputMT));
+			m_pFilter->m_bValidBuffer = false; // the new input textures are empty
 		}
 		UpdateTexures();
 		UpdatePostScaleTexures();
