@@ -722,6 +722,7 @@ void CDX11VideoProcessor::ReleaseDevice()
 	m_pShaderDownscaleY.Release();
 	m_strShaderX = nullptr;
 	m_strShaderY = nullptr;
+	m_pPSHalfOUtoInterlace.Release();
 	m_pPSFinalPass.Release();
 
 	m_pCorrectionConstants.Release();
