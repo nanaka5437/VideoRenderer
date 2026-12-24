@@ -2131,11 +2131,19 @@ BOOL CDX11VideoProcessor::InitMediaType(const CMediaType* pmt)
 		}
 	}
 
-	if (m_srcRect.IsRectNull()) {
+	if (m_srcRect.IsRectEmpty()) {
 		m_srcRect.SetRect(0, 0, origW, origH);
+	} else {
+		m_srcRect.IntersectRect(m_srcRect, CRect(0, 0, origW, origH));
+		if (m_srcRect.IsRectEmpty()) {
+			m_srcRect.SetRect(0, 0, origW, origH);
+		}
 	}
 	m_srcRectWidth  = m_srcRect.Width();
 	m_srcRectHeight = m_srcRect.Height();
+	if (!m_srcRectWidth || !m_srcRectHeight) {
+		return FALSE;
+	}
 
 	m_srcExFmt = SpecifyExtendedFormat(m_decExFmt, FmtParams, m_srcRectWidth, m_srcRectHeight);
 
