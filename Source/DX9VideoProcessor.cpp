@@ -3646,13 +3646,12 @@ void CDX9VideoProcessor::UpdateSubPic()
 		pSubPicQueue = m_pFilter->m_pSubPicQueue;
 	}
 
-	if (pSubPicProvider) {
-		if (m_pSubPicAllocator) {
-			m_pSubPicAllocator->ChangeDevice(m_pD3DDevEx);
-		}
+	// The allocator stays when the subtitle provider goes, and is used again for the next one.
+	if (m_pSubPicAllocator) {
+		m_pSubPicAllocator->ChangeDevice(m_pD3DDevEx);
+	}
 
-		if (pSubPicQueue) {
-			pSubPicQueue->Invalidate();
-		}
+	if (pSubPicProvider && pSubPicQueue) {
+		pSubPicQueue->Invalidate();
 	}
 }
