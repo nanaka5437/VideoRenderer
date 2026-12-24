@@ -1556,26 +1556,18 @@ HRESULT CDX9VideoProcessor::CopySample(IMediaSample* pSample)
 	return hr;
 }
 
-HRESULT CDX9VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTime)
+HRESULT CDX9VideoProcessor::DrawBackBuffer(const bool bDrawFrame)
 {
-	CheckPointer(m_pD3DDevEx, E_FAIL);
-
-	uint64_t tick1 = GetPreciseTick();
-
-	if (field) {
-		m_FieldDrawn = field;
-	}
-
 	CComPtr<IDirect3DSurface9> pBackBuffer;
 	HRESULT hr = m_pD3DDevEx->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &pBackBuffer);
 	if (FAILED(hr)) {
-		DLog(L"CDX9VideoProcessor::Render() : GetBackBuffer() failed with error {}", HR2Str(hr));
+		DLog(L"CDX9VideoProcessor::DrawBackBuffer() : GetBackBuffer() failed with error {}", HR2Str(hr));
 		return hr;
 	}
 
 	hr = m_pD3DDevEx->BeginScene();
 	if (FAILED(hr)) {
-		DLog(L"CDX9VideoProcessor::Render() : BeginScene() failed with error {}", HR2Str(hr));
+		DLog(L"CDX9VideoProcessor::DrawBackBuffer() : BeginScene() failed with error {}", HR2Str(hr));
 		return hr;
 	}
 
@@ -1583,12 +1575,14 @@ HRESULT CDX9VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTim
 	hr = m_pD3DDevEx->SetRenderTarget(0, pBackBuffer);
 	m_pD3DDevEx->ColorFill(pBackBuffer, nullptr, 0);
 
-	if (!m_renderRect.IsRectEmpty()) {
-		hr = Process(pBackBuffer, m_srcRect, m_videoRect, m_FieldDrawn == 2);
-	}
+	if (bDrawFrame) {
+		if (!m_renderRect.IsRectEmpty()) {
+			hr = Process(pBackBuffer, m_srcRect, m_videoRect, m_FieldDrawn == 2);
+		}
 
-	if (!m_pPSHalfOUtoInterlace) {
-		DrawSubtitles(pBackBuffer);
+		if (!m_pPSHalfOUtoInterlace) {
+			DrawSubtitles(pBackBuffer);
+		}
 	}
 
 	const SIZE windowSize = m_windowRect.Size();
@@ -1629,6 +1623,25 @@ HRESULT CDX9VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTim
 	}
 #endif
 	hr = m_pD3DDevEx->EndScene();
+	DLogIf(FAILED(hr), L"CDX9VideoProcessor::DrawBackBuffer() : EndScene() failed with error {}", HR2Str(hr));
+
+	return S_OK;
+}
+
+HRESULT CDX9VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTime)
+{
+	CheckPointer(m_pD3DDevEx, E_FAIL);
+
+	uint64_t tick1 = GetPreciseTick();
+
+	if (field) {
+		m_FieldDrawn = field;
+	}
+
+	HRESULT hr = DrawBackBuffer(true);
+	if (FAILED(hr)) {
+		return hr;
+	}
 
 	uint64_t tick2 = GetPreciseTick();
 	m_RenderStats.paintticks = tick2 - tick1;
@@ -1643,8 +1656,8 @@ HRESULT CDX9VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTim
 	}
 
 	if (m_d3dpp.SwapEffect == D3DSWAPEFFECT_DISCARD) {
-		const CRect rSrcPri(CPoint(0, 0), windowSize);
-		const CRect rDstPri(CPoint(0, 0), windowSize);
+		const CRect rSrcPri(CPoint(0, 0), m_windowRect.Size());
+		const CRect rDstPri(CPoint(0, 0), m_windowRect.Size());
 		hr = m_pD3DDevEx->PresentEx(rSrcPri, rDstPri, nullptr, nullptr, 0);
 	} else {
 		hr = m_pD3DDevEx->PresentEx(nullptr, nullptr, nullptr, nullptr, 0);
@@ -1664,40 +1677,10 @@ HRESULT CDX9VideoProcessor::FillBlack()
 {
 	CheckPointer(m_pD3DDevEx, E_FAIL);
 
-	CComPtr<IDirect3DSurface9> pBackBuffer;
-	HRESULT hr = m_pD3DDevEx->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &pBackBuffer);
+	HRESULT hr = DrawBackBuffer(false);
 	if (FAILED(hr)) {
-		DLog(L"CDX9VideoProcessor::FillBlack() : GetBackBuffer() failed with error {}", HR2Str(hr));
 		return hr;
 	}
-
-	hr = m_pD3DDevEx->BeginScene();
-	if (FAILED(hr)) {
-		DLog(L"CDX9VideoProcessor::FillBlack() : BeginScene() failed with error {}", HR2Str(hr));
-		return hr;
-	}
-
-	hr = m_pD3DDevEx->SetRenderTarget(0, pBackBuffer);
-	m_pD3DDevEx->ColorFill(pBackBuffer, nullptr, 0);
-
-	if (m_bShowStats) {
-		hr = DrawStats(pBackBuffer);
-	}
-
-	if (m_bAlphaBitmapEnable) {
-		D3DSURFACE_DESC desc;
-		pBackBuffer->GetDesc(&desc);
-		const SIZE windowSize = m_windowRect.Size();
-		RECT rDst = {
-			m_AlphaBitmapNRectDest.left * windowSize.cx,
-			m_AlphaBitmapNRectDest.top * windowSize.cy,
-			m_AlphaBitmapNRectDest.right * windowSize.cx,
-			m_AlphaBitmapNRectDest.bottom * windowSize.cy
-		};
-		hr = AlphaBlt(m_pD3DDevEx, &m_AlphaBitmapRectSrc, &rDst, m_TexAlphaBitmap.pTexture, D3DTEXF_LINEAR);
-	}
-
-	hr = m_pD3DDevEx->EndScene();
 
 	if (m_d3dpp.SwapEffect == D3DSWAPEFFECT_DISCARD) {
 		const CRect rSrcPri(CPoint(0, 0), m_windowRect.Size());
@@ -1851,7 +1834,11 @@ HRESULT CDX9VideoProcessor::GetDisplayedImage(BYTE **ppDib, unsigned *pSize)
 	CComPtr<IDirect3DSurface9> pBackBuffer;
 	CComPtr<IDirect3DSurface9> pDestSurface;
 
-	hr = m_pD3DDevEx->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &pBackBuffer);
+	// The shown picture is no longer in the back buffer after Present, only an older one or none. So draw it there again.
+	hr = DrawBackBuffer(m_pFilter->m_bValidBuffer && m_pFilter->m_filterState != State_Stopped);
+	if (SUCCEEDED(hr)) {
+		hr = m_pD3DDevEx->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &pBackBuffer);
+	}
 	if (SUCCEEDED(hr)) {
 		hr = m_pD3DDevEx->CreateRenderTarget(width, height, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONE, 0, TRUE, &pDestSurface, nullptr);
 	}
