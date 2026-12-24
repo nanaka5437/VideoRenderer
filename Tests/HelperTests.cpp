@@ -362,6 +362,25 @@ TEST(GetBIHfromVIHs_RejectsInvalidFormat)
 	CHECK(csp.space == MP_CSP_BT_2020_NC);
 }
 
+// The statistics show these names. Media Foundation defines the values up to 13 (Display P3).
+TEST(GetExtendedFormatString_NamesAllPrimaries)
+{
+	const auto name = [](const UINT primaries) {
+		DXVA2_ExtendedFormat exFmt = {};
+		exFmt.VideoPrimaries = primaries;
+		LPCSTR strs[6] = {};
+		GetExtendedFormatString(strs, exFmt, CS_YUV);
+		return std::string(strs[4] ? strs[4] : "");
+	};
+
+	for (UINT primaries = DXVA2_VideoPrimaries_BT709; primaries <= 13; primaries++) {
+		CHECK_MSG(name(primaries) != "invalid", "no name for primaries " + std::to_string(primaries));
+	}
+	CHECK_EQ(name(MFVideoPrimaries_BT2020), std::string("BT.2020"));
+	CHECK_EQ(name(MFVideoPrimaries_DCI_P3), std::string("DCI-P3"));
+	CHECK_EQ(name(14), std::string("invalid"));
+}
+
 TEST(StringUtil_EdgeCases)
 {
 	std::string s = "foo bar";
