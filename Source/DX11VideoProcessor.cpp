@@ -4279,10 +4279,14 @@ HRESULT CDX11VideoProcessor::Reset(bool bDisplayModeChange)
 					m_bVPUseRTXVideoHDR = false;
 
 					HRESULT hr = S_OK;
+					bool bChangeDevice = false;
 					if (m_iSwapEffect == SWAPEFFECT_Discard && !displayConfig.HDREnabled()) {
 						hr = m_pFilter->Init(true);
 					} else {
-						hr = Init(m_hWnd, true);
+						hr = Init(m_hWnd, true, &bChangeDevice);
+					}
+					if (bChangeDevice) {
+						m_pFilter->DoAfterChangingDevice(); // the decoder still uses the device of the other adapter
 					}
 
 					if (SUCCEEDED(hr) && !SourceIsHDR()) {
