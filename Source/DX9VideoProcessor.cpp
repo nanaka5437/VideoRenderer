@@ -1069,6 +1069,11 @@ BOOL CDX9VideoProcessor::InitMediaType(const CMediaType* pmt)
 		return FALSE;
 	}
 
+	// A settings or device rebuild reuses the same stream and its metadata.
+	if (*pmt != m_pFilter->m_inputMT) {
+		ResetStreamMetadata();
+	}
+
 	ReleaseVP();
 
 	auto FmtParams = GetFmtConvParams(pmt);
@@ -1253,10 +1258,6 @@ BOOL CDX9VideoProcessor::InitMediaType(const CMediaType* pmt)
 		UpdatePostScaleTexures();
 		UpdateStatsStatic();
 
-		// A settings or device rebuild can reuse the same stream and its HDR10 metadata.
-		if (*pmt != m_pFilter->m_inputMT) {
-			ResetStreamMetadata();
-		}
 		m_pFilter->m_inputMT = *pmt;
 
 		return TRUE;
@@ -2166,8 +2167,15 @@ void CDX9VideoProcessor::SetStereo3dTransform(int value)
 
 void CDX9VideoProcessor::ResetStreamMetadata()
 {
+	CAutoLock cRendererLock(&m_pFilter->m_RendererLock);
+
 	m_fSdrMetaMaxCLL = 0.0f;
 	m_fSdrMetaMaxMasteringNits = 0.0f;
+
+	m_Dovi = {};
+
+	// The shaders still belong to the old metadata. Set up the next media type even if it is the same.
+	m_pFilter->m_inputMT = CMediaType();
 }
 
 void CDX9VideoProcessor::Flush()
