@@ -48,6 +48,9 @@ static const ScalingShaderResId s_Upscaling11ResIDs[UPSCALE_COUNT] = {
 	{IDF_PS_11_INTERP_CATMULL4_X,  IDF_PS_11_INTERP_CATMULL4_Y,  L"CNN Lite"          },
 	{IDF_PS_11_INTERP_CATMULL4_X,  IDF_PS_11_INTERP_CATMULL4_Y,  L"CNN Broadcast"     },
 	{IDF_PS_11_INTERP_CATMULL4_X,  IDF_PS_11_INTERP_CATMULL4_Y,  L"CNN Adaptive"      },
+	{IDF_PS_11_INTERP_CATMULL4_X,  IDF_PS_11_INTERP_CATMULL4_Y,  L"Anime4K A"         },
+	{IDF_PS_11_INTERP_CATMULL4_X,  IDF_PS_11_INTERP_CATMULL4_Y,  L"Anime4K B"         },
+	{IDF_PS_11_INTERP_CATMULL4_X,  IDF_PS_11_INTERP_CATMULL4_Y,  L"Anime4K C"         },
 };
 
 static const ScalingShaderResId s_Downscaling11ResIDs[DOWNSCALE_COUNT] = {
@@ -657,8 +660,7 @@ void CDX11VideoProcessor::ReleaseVP()
 
 	m_TexSrcVideo.Release();
 	m_TexConvertOutput.Release();
-	m_cnn.Reset();
-	m_cnnActive = 0;
+	ResetCnn();
 	m_interpolator.Reset();
 	m_interpolationSchedule = {};
 	m_searchEffort = {};
@@ -3833,6 +3835,63 @@ HRESULT CDX11VideoProcessor::ConvertColorPass(ID3D11Texture2D* pRenderTarget)
 	return hr;
 }
 
+void CDX11VideoProcessor::ResetCnn()
+{
+	m_cnn.Reset();
+	for (auto& anime4K : m_anime4K) {
+		anime4K.Reset();
+	}
+	m_pRestored = nullptr;
+	m_cnnActive = 0;
+}
+
+bool CDX11VideoProcessor::IsCnnInput(const Tex2D_t& Tex) const
+{
+	return m_srcParams.CDepth == 8 && !SourceIsHDR() && !m_bVPUseRTXVideoHDR
+		&& Tex.pShaderResource && Tex.desc.ArraySize == 1
+		&& (Tex.desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || Tex.desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM
+			|| Tex.desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM || Tex.desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
+}
+
+// Like the original Anime4K, not for sizes that are almost the same.
+bool CDX11VideoProcessor::UseAnime4K(const Tex2D_t& Tex, const CRect& srcRect, const CRect& dstRect, const int rotation) const
+{
+	if (!IsAnime4K(m_iUpscaling) || !IsCnnInput(Tex)) {
+		return false;
+	}
+	CSize size = srcRect.Size();
+	if (rotation == 90 || rotation == 270) {
+		std::swap(size.cx, size.cy);
+	}
+	return dstRect.Width() * 5 > size.cx * 6 && dstRect.Height() * 5 > size.cy * 6;
+}
+
+// Doubles the size of the picture, and once more if it is still less than half as large as needed. The usual shaders do the rest.
+void CDX11VideoProcessor::UpscaleAnime4K(Tex2D_t*& pTex, CRect& srcRect, const CRect& dstRect, const int rotation)
+{
+	if (!UseAnime4K(*pTex, srcRect, dstRect, rotation)) {
+		return;
+	}
+	CSize size = srcRect.Size();
+	if (rotation == 90 || rotation == 270) {
+		std::swap(size.cx, size.cy);
+	}
+	const int count = dstRect.Width() >= size.cx * 4 && dstRect.Height() >= size.cy * 4 ? 2 : 1;
+	for (int i = 0; i < count; i++) {
+		const auto network = m_iUpscaling == UPSCALE_Anime4KC && !i ? CAnime4K::UpscaleDenoise : CAnime4K::Upscale;
+		Tex2D_t* pResult = nullptr;
+		if (FAILED(m_anime4K[i].Run(m_pDevice, m_pDeviceContext, network, i == count - 1, *pTex, &pResult))) {
+			break;
+		}
+		pTex = pResult;
+		srcRect.SetRect(srcRect.left * 2, srcRect.top * 2, srcRect.right * 2, srcRect.bottom * 2);
+		m_cnnActive = m_iUpscaling;
+	}
+	if (m_cnnActive) {
+		++m_cnnFrames;
+	}
+}
+
 HRESULT CDX11VideoProcessor::ResizeShaderPass(const Tex2D_t& Tex, ID3D11Texture2D* pRenderTarget, const CRect& srcRect, const CRect& dstRect, const int rotation)
 {
 	HRESULT hr = S_OK;
@@ -3859,11 +3918,7 @@ HRESULT CDX11VideoProcessor::ResizeShaderPass(const Tex2D_t& Tex, ID3D11Texture2
 		resizerY = (h1 == h2) ? nullptr : (h1 > k * h2) ? m_pShaderDownscaleY.p : m_pShaderUpscaleY.p;
 	}
 
-	if (IsCnnUpscaler(m_iUpscaling) && (w2 > w1 || h2 > h1) && w2 >= w1 && h2 >= h1
-			&& m_srcParams.CDepth == 8 && !SourceIsHDR() && !m_bVPUseRTXVideoHDR
-			&& Tex.pShaderResource && Tex.desc.ArraySize == 1
-			&& (Tex.desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || Tex.desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM
-				|| Tex.desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM || Tex.desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)) {
+	if (IsCnnUpscaler(m_iUpscaling) && !IsAnime4K(m_iUpscaling) && (w2 > w1 || h2 > h1) && w2 >= w1 && h2 >= h1 && IsCnnInput(Tex)) {
 		hr = m_cnn.Bind(m_pDevice, m_pDeviceContext, m_iUpscaling, Tex.pShaderResource, Tex.desc.Width, Tex.desc.Height);
 		if (SUCCEEDED(hr)) {
 			hr = TextureCopyRect(Tex, pRenderTarget, srcRect, dstRect, m_cnn.Combine(), nullptr, rotation, m_bFlip);
@@ -4103,9 +4158,22 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 		pInputTexture = &m_TexSrcVideo;
 	}
 
-	if (pInputTexture == &m_TexConvertOutput) {
+	const bool converted = pInputTexture == &m_TexConvertOutput;
+	if (!converted || !interpolationReuse) {
+		// The lines are repaired only once for each source picture, before the interpolation.
+		m_pRestored = nullptr;
+		if (m_iUpscaling != UPSCALE_Anime4KC && UseAnime4K(*pInputTexture, rSrc, dstRect, rotation)) {
+			m_anime4K[0].Run(m_pDevice, m_pDeviceContext, m_iUpscaling == UPSCALE_Anime4KA ? CAnime4K::Restore : CAnime4K::RestoreSoft,
+				false, *pInputTexture, &m_pRestored);
+		}
+	}
+	if (m_pRestored) {
+		pInputTexture = m_pRestored;
+	}
+
+	if (converted) {
 		if (interpolationStore) {
-			m_interpolator.Store(m_pDevice, m_pDeviceContext, m_TexConvertOutput, m_rtStart, IsConvertOutputPQ());
+			m_interpolator.Store(m_pDevice, m_pDeviceContext, *pInputTexture, m_rtStart, IsConvertOutputPQ());
 		}
 		Tex2D_t* pInterpolated = nullptr;
 		if (interpolationPosition > 0
@@ -4114,6 +4182,7 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 			m_interpolatedFrames++;
 		}
 	}
+	UpscaleAnime4K(pInputTexture, rSrc, dstRect, rotation);
 	if (interpolationClear) {
 		ClearRenderTarget(pRenderTarget);
 	}
@@ -4770,8 +4839,7 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 	}
 
 	if (config.iUpscaling != m_iUpscaling) {
-		m_cnn.Reset();
-		m_cnnActive = 0;
+		ResetCnn();
 		m_iUpscaling = config.iUpscaling;
 		changeUpscalingShader = true;
 	}

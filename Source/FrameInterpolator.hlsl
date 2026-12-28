@@ -296,21 +296,23 @@ void synth(uint3 id : SV_DispatchThreadID)
 	imageA.GetDimensions(w, h);
 	flow.GetDimensions(gw, gh);
 	if (any(id.xy >= uint2(w, h))) return;
-	float3 origA = imageA[id.xy].rgb;
-	float3 origB = imageB[id.xy].rgb;
+	float4 origA = imageA[id.xy];
+	float4 origB = imageB[id.xy];
 	if (sceneCut[uint2(0, 0)] > 0.5) {
-		imageOut[id.xy] = float4(position > 0.5 ? origB : origA, 1);
+		imageOut[id.xy] = position > 0.5 ? origB : origA;
 		return;
 	}
 	float2 inv = 1.0 / float2(w, h);
 	float2 p = id.xy + 0.5;
 	float4 m = readFlow(p, float2(gw, gh));
-	float3 warpA = toGamma(imageA.SampleLevel(linearClamp, (p - position * m.xy) * inv, 0).rgb);
-	float3 warpB = toGamma(imageB.SampleLevel(linearClamp, (p + (1 - position) * m.xy) * inv, 0).rgb);
-	origA = toGamma(origA);
-	origB = toGamma(origB);
-	float moved = difference(warpA, warpB);
-	float stayed = difference(origA, origB);
+	float4 warpA = imageA.SampleLevel(linearClamp, (p - position * m.xy) * inv, 0);
+	float4 warpB = imageB.SampleLevel(linearClamp, (p + (1 - position) * m.xy) * inv, 0);
+	warpA.rgb = toGamma(warpA.rgb);
+	warpB.rgb = toGamma(warpB.rgb);
+	origA.rgb = toGamma(origA.rgb);
+	origB.rgb = toGamma(origB.rgb);
+	float moved = difference(warpA.rgb, warpB.rgb);
+	float stayed = difference(origA.rgb, origB.rgb);
 	// Avoid moving stationary detail and reduce errors near occlusions.
 	float trust = 1 - smoothstep(3, 28, moved - stayed);
 	// Interpolating opposing vectors can create a false stationary region.
@@ -320,5 +322,6 @@ void synth(uint3 id : SV_DispatchThreadID)
 	float edge = smoothstep(8, 38, stayed) * agreement;
 	trust *= lerp(m.z, 1, edge) * local * lerp(0.45, 1.0, agreement);
 	trust *= 1 - lumaA.SampleLevel(linearClamp, p / (8 * float2(gw, gh)), 0);
-	imageOut[id.xy] = float4(fromGamma(lerp(lerp(origA, origB, position), lerp(warpA, warpB, position), trust)), 1);
+	float4 result = lerp(lerp(origA, origB, position), lerp(warpA, warpB, position), trust);
+	imageOut[id.xy] = float4(fromGamma(result.rgb), result.a); // with Anime4K alpha belongs to the picture
 }
