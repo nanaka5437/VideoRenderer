@@ -1,7 +1,7 @@
 // Plays a clip through LAV and the renderer and records every picture handed to Present().
 // playback.exe renderer.ax LAV-x64-folder clip width height command...
 //   prerotate         first command: rotate 180 before connecting    rotate=N   rotate after connecting
-//   on off            frame interpolation          vp=0|1 upscaling=N stats=0|1  other settings
+//   on off            frame interpolation          vp=0|1 upscaling=N stats=0|1 format=0|8|10|16  other settings
 //   run pause stop    graph state                  wait=MS             keep running
 //   seek=PERCENT      of the duration              step                one frame
 //   dib=FILE          displayedImage               snapshot=FILE       GetCurrentImage
@@ -601,6 +601,11 @@ try
         else if (command == L"upscaling")
         {
             cfg.iUpscaling = number;
+            vr->SetSettings(cfg);
+        }
+        else if (command == L"format")
+        {
+            cfg.iTexFormat = number;
             vr->SetSettings(cfg);
         }
         else if (command == L"run")

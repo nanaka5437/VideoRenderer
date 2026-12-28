@@ -29,6 +29,7 @@
 #include "Helper.h"
 #include "DX11Helper.h"
 #include "CnnUpscaler.h"
+#include "Anime4K.h"
 #include "FrameInterpolator.h"
 #include "FieldMatcher.h"
 #include "D3D11VP.h"
@@ -75,6 +76,8 @@ private:
 	Tex11Video_t m_TexSrcVideo; // for copy of frame
 	Tex2D_t m_TexConvertOutput;
 	CCnnUpscaler m_cnn;
+	CAnime4K m_anime4K[2]; // the second one doubles the size again
+	Tex2D_t* m_pRestored = nullptr; // m_TexConvertOutput with repaired lines, owned by m_anime4K
 	std::atomic<unsigned> m_cnnFrames{0};
 	std::atomic<int> m_cnnActive{0};
 
@@ -447,6 +450,10 @@ private:
 	void UpdateTexures();
 	void UpdatePostScaleTexures();
 	void UpdateUpscalingShaders();
+	void ResetCnn();
+	bool IsCnnInput(const Tex2D_t& Tex) const;
+	bool UseAnime4K(const Tex2D_t& Tex, const CRect& srcRect, const CRect& dstRect, const int rotation) const;
+	void UpscaleAnime4K(Tex2D_t*& pTex, CRect& srcRect, const CRect& dstRect, const int rotation);
 	void UpdateDownscalingShaders();
 	HRESULT UpdateConvertColorShader();
 	void UpdateBitmapShader();

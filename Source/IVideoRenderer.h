@@ -61,11 +61,19 @@ enum :int {
 	UPSCALE_CnnLite,
 	UPSCALE_CnnBroadcast,
 	UPSCALE_CnnAdaptive,
+	UPSCALE_Anime4KA,
+	UPSCALE_Anime4KB,
+	UPSCALE_Anime4KC,
 	UPSCALE_COUNT
 };
 
 inline bool IsCnnUpscaler(int mode) {
 	return mode >= UPSCALE_CnnLite && mode < UPSCALE_COUNT;
+}
+
+// These are CNN upscalers, too.
+inline bool IsAnime4K(int mode) {
+	return mode >= UPSCALE_Anime4KA && mode <= UPSCALE_Anime4KC;
 }
 
 enum :int {

@@ -37,7 +37,7 @@ def verify():
     for case in cases:
         modes = list(range(6)) if case in ("legacy", "dx9") else [2]
         if case != "legacy":
-            modes.extend([6, 7, 8])
+            modes.extend(range(6, 12))
         unique = set()
         for mode in modes:
             img = capture(f"current-{case}-{mode}.dib")[:, :, :3]
@@ -53,7 +53,7 @@ def verify():
             print(case, mode, "max", delta.max(), "mean", delta.mean())
             if delta.max() != 0:
                 raise ValueError(f"unexpected output: {case} {mode}")
-        if case in ("legacy", "dx9", "vp", "cnn") and len(unique) != (6 if case in ("legacy", "dx9") else 4):
+        if case in ("legacy", "dx9", "vp", "cnn") and len(unique) != (6 if case in ("legacy", "dx9") else 7):
             raise ValueError(f"missing distinct output in {case}")
 
 

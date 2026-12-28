@@ -108,8 +108,9 @@ python "%TEST%\Playback\fixture.py"
 python "%TEST%\Playback\regression.py" play.exe baseline.ax candidate.ax "C:\Program Files (x86)\LAV Filters\x64"
 ```
 
-TEST points to Tests\D3D11H264Reference. The baseline should expose the six
-original upscalers. The candidate must expose nine. The test host selects
+TEST points to Tests\D3D11H264Reference. The baseline is a build with the six
+original upscalers or one with the three CNN modes, but without Anime4K. The
+candidate must expose all twelve. The test host selects
 D3D9 or D3D11 at filter construction using a process-local HKCU override
 backed by a temporary volatile test key. It verifies the active renderer,
 disables dithering and HDR passthrough, and repaints the swap chain before

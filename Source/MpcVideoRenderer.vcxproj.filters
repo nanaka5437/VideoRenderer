@@ -3,6 +3,10 @@
   <ItemGroup>
     <ClCompile Include="CnnUpscaler.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="CnnUpscaler.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="Anime4K.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="Anime4K.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="Anime4KModels\weights.h"><Filter>Header Files</Filter></ClInclude>
+    <None Include="Anime4K.hlsl"><Filter>Source Files</Filter></None>
     <ClCompile Include="FrameInterpolator.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="FrameInterpolator.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="FieldMatcher.cpp"><Filter>Source Files</Filter></ClCompile>

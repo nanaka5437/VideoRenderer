@@ -69,6 +69,8 @@
     <None Include="FrameInterpolator.hlsl" />
     <None Include="FieldMatcher.hlsl" />
     <None Include="CnnCombine.hlsl" />
+    <ClInclude Include="Anime4KModels\weights.h" />
+    <None Include="Anime4K.hlsl" />
     <ClCompile Include="..\external\darkmodelib\src\Darkmodelib.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
@@ -117,6 +119,8 @@
     <ClCompile Include="Shaders.cpp" />
     <ClCompile Include="CnnUpscaler.cpp" />
     <ClInclude Include="CnnUpscaler.h" />
+    <ClCompile Include="Anime4K.cpp" />
+    <ClInclude Include="Anime4K.h" />
     <ClCompile Include="FrameInterpolator.cpp" />
     <ClInclude Include="FrameInterpolator.h" />
     <ClCompile Include="FieldMatcher.cpp" />
@@ -211,6 +215,20 @@
     <Exec Command="$(CnnFxc) /T cs_5_0 /D BROADCAST=1 /Vn cnn_tv /Fh &quot;$(IntDir)cnn_tv.h&quot; Cnn.hlsl" />
     <Exec Command="$(CnnFxc) /T cs_5_0 /D ADAPTIVE=1 /Vn cnn_adaptive /Fh &quot;$(IntDir)cnn_adaptive.h&quot; Cnn.hlsl" />
     <Exec Command="$(CnnFxc) /T ps_5_0 /Vn cnn_combine /Fh &quot;$(IntDir)cnn_combine.h&quot; CnnCombine.hlsl" />
+  </Target>
+  <Target Name="CompileAnime4KShaders" BeforeTargets="ClCompile"
+          Inputs="$(ProjectDir)Anime4K.hlsl;$(MSBuildProjectFullPath)"
+          Outputs="$(IntDir)a4k_first.h;$(IntDir)a4k_middle.h;$(IntDir)a4k_restore.h;$(IntDir)a4k_upscale.h;$(IntDir)a4k_highest_x.h;$(IntDir)a4k_highest_y.h">
+    <PropertyGroup>
+      <Anime4KFxc>&quot;fxc.exe&quot; /nologo /T cs_5_0 /O3</Anime4KFxc>
+    </PropertyGroup>
+    <MakeDir Directories="$(IntDir)" />
+    <Exec Command="$(Anime4KFxc) /E first /Vn a4k_first /Fh &quot;$(IntDir)a4k_first.h&quot; Anime4K.hlsl" />
+    <Exec Command="$(Anime4KFxc) /E middle /Vn a4k_middle /Fh &quot;$(IntDir)a4k_middle.h&quot; Anime4K.hlsl" />
+    <Exec Command="$(Anime4KFxc) /E restore /Vn a4k_restore /Fh &quot;$(IntDir)a4k_restore.h&quot; Anime4K.hlsl" />
+    <Exec Command="$(Anime4KFxc) /E upscale /Vn a4k_upscale /Fh &quot;$(IntDir)a4k_upscale.h&quot; Anime4K.hlsl" />
+    <Exec Command="$(Anime4KFxc) /E highestX /Vn a4k_highest_x /Fh &quot;$(IntDir)a4k_highest_x.h&quot; Anime4K.hlsl" />
+    <Exec Command="$(Anime4KFxc) /E highestY /Vn a4k_highest_y /Fh &quot;$(IntDir)a4k_highest_y.h&quot; Anime4K.hlsl" />
   </Target>
   <Target Name="CompileInterpolatorShaders" BeforeTargets="ClCompile"
           Inputs="$(ProjectDir)FrameInterpolator.hlsl;$(MSBuildProjectFullPath)"

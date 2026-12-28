@@ -2,6 +2,7 @@
 ------------------------
 Added the ability to switch frame interpolation using IExFilterConfig::Flt_SetBool("frameInterpolation").
 Added the ability to get the frame rates before and after frame interpolation using IExFilterConfig::Flt_GetDouble("frameInterpolationSourceRate") and Flt_GetDouble("frameInterpolationOutputRate").
+Added the upscaling methods Anime4K A, B and C for animation (Direct3D 11, 8-bit SDR video). They use the networks of size M.
 Fixed the display of HDR PGS subtitles.
 Recommended MPC-BE 1.9.3.7 or newer.
 

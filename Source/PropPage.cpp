@@ -320,6 +320,9 @@ HRESULT CVRMainPPage::OnActivate()
 	SendDlgItemMessageW(IDC_COMBO2, CB_ADDSTRING, 0, (LPARAM)L"CNN Lite");
 	SendDlgItemMessageW(IDC_COMBO2, CB_ADDSTRING, 0, (LPARAM)L"CNN Broadcast");
 	SendDlgItemMessageW(IDC_COMBO2, CB_ADDSTRING, 0, (LPARAM)L"CNN Adaptive");
+	SendDlgItemMessageW(IDC_COMBO2, CB_ADDSTRING, 0, (LPARAM)L"Anime4K A");
+	SendDlgItemMessageW(IDC_COMBO2, CB_ADDSTRING, 0, (LPARAM)L"Anime4K B");
+	SendDlgItemMessageW(IDC_COMBO2, CB_ADDSTRING, 0, (LPARAM)L"Anime4K C");
 
 	SendDlgItemMessageW(IDC_COMBO3, CB_ADDSTRING, 0, (LPARAM)L"Box");
 	SendDlgItemMessageW(IDC_COMBO3, CB_ADDSTRING, 0, (LPARAM)L"Bilinear");
@@ -392,8 +395,10 @@ HRESULT CVRMainPPage::OnActivate()
 		L"Used for YUV 4:2:0/4:2:2 input formats\n"
 		"when the DVXA2/D3D11 Video Processor is not active.");
 	AddHint(IDC_COMBO2,
-		L"CNN modes use D3D11 for SDR upscaling and override VP scaling.\n"
+		L"CNN and Anime4K modes use D3D11 for SDR upscaling and override VP scaling.\n"
 		L"Lite: detail, Broadcast: noise reduction, Adaptive: local correction.\n"
+		L"Anime4K is only made for animation.\n"
+		L"A: blurred lines, B: aliasing and ringing, C: good pictures, noise reduction.\n"
 		L"Unsupported shader paths use Catmull-Rom.");
 	AddHint(IDC_COMBO3,
 		L"Used to reduce image size when the\n"

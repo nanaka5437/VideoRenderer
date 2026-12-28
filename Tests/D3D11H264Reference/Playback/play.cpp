@@ -351,7 +351,9 @@ try
     CHECK(page->Activate(wnd, &rc, FALSE));
     EnumChildWindows(wnd, locate, 0);
     const int available = combo ? int(SendMessage(combo, CB_GETCOUNT, 0, 0)) : 0;
-    if (available != 9 && !(regression && available == 6 && suite != L"cnn" && suite != L"bypass"))
+    // Older builds without Anime4K or any CNN are the baseline.
+    const bool current = available == UPSCALE_COUNT;
+    if (!current && !(regression && (available == 6 || available == 9) && suite != L"cnn" && suite != L"bypass"))
         throw E_FAIL;
     auto select = [&](int mode) {
         wchar_t name[128]{};
@@ -414,15 +416,15 @@ try
             pin.Release();
         }
     }
-    std::vector<int> modes = {2, 6, 7, 8};
+    std::vector<int> modes = {2, 6, 7, 8, 9, 10, 11};
     if (suite == L"legacy" || suite == L"dx9")
     {
         modes = {0, 1, 2, 3, 4, 5};
-        if (suite == L"dx9" && available == 9)
-            modes.insert(modes.end(), {6, 7, 8});
+        if (suite == L"dx9" && current)
+            modes.insert(modes.end(), {6, 7, 8, 9, 10, 11});
     }
     if (suite == L"vp")
-        modes = available == 9 ? std::vector<int>{2, 6, 7, 8, 2} : std::vector<int>{2};
+        modes = current ? std::vector<int>{2, 6, 7, 8, 9, 10, 11, 2} : std::vector<int>{2};
     select(regression ? 1 : 6);
     pump(120);
     unsigned previous = 0;
@@ -451,7 +453,7 @@ try
         if (!std::ofstream(path.c_str(), std::ios::binary).write((char *)dib, size))
             throw E_FAIL;
         LocalFree(dib);
-        if (available == 9 && suite != L"dx9")
+        if (current && suite != L"dx9")
         {
             auto count = info().first;
             if (regression && ((count != previous) != (mode >= 6 && (suite == L"cnn" || suite == L"vp"))))
@@ -462,7 +464,7 @@ try
     if (seconds != 0)
     {
         CHECK(ctl->Run());
-        for (int mode : {2, 6, 7, 8})
+        for (int mode : {2, 6, 7, 8, 9, 10, 11})
         {
             select(mode);
             CHECK(seek->SetPositions(&target, AM_SEEKING_AbsolutePositioning, nullptr,
