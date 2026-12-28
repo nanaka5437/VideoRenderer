@@ -1599,6 +1599,22 @@ STDMETHODIMP CMpcVideoRenderer::Flt_GetInt64(LPCSTR field, __int64 *value)
 	return E_INVALIDARG;
 }
 
+STDMETHODIMP CMpcVideoRenderer::Flt_GetDouble(LPCSTR field, double* value)
+{
+	CheckPointer(value, E_POINTER);
+
+	const bool bSourceRate = !strcmp(field, "frameInterpolationSourceRate");
+	if (bSourceRate || !strcmp(field, "frameInterpolationOutputRate")) {
+		double source = 0;
+		double output = 0;
+		m_VideoProcessor->GetFrameInterpolationRates(source, output);
+		*value = bSourceRate ? source : output;
+		return S_OK;
+	}
+
+	return E_INVALIDARG;
+}
+
 STDMETHODIMP CMpcVideoRenderer::Flt_GetBin(LPCSTR field, LPVOID* value, unsigned* size)
 {
 	if (!strcmp(field, "displayedImage")) {

@@ -1,6 +1,7 @@
 0.11.2 dev
 ------------------------
 Added the ability to switch frame interpolation using IExFilterConfig::Flt_SetBool("frameInterpolation").
+Added the ability to get the frame rates before and after frame interpolation using IExFilterConfig::Flt_GetDouble("frameInterpolationSourceRate") and Flt_GetDouble("frameInterpolationOutputRate").
 Fixed the display of HDR PGS subtitles.
 Recommended MPC-BE 1.9.3.7 or newer.
 

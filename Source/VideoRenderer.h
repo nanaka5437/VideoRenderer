@@ -291,6 +291,7 @@ public:
 	STDMETHODIMP Flt_GetBool(LPCSTR field, bool* value) override;
 	STDMETHODIMP Flt_GetInt(LPCSTR field,  int*  value) override;
 	STDMETHODIMP Flt_GetInt64(LPCSTR field, __int64* value) override;
+	STDMETHODIMP Flt_GetDouble(LPCSTR field, double* value) override;
 	STDMETHODIMP Flt_GetBin(LPCSTR field, LPVOID* value, unsigned* size) override;
 
 	STDMETHODIMP Flt_SetBool(LPCSTR field, bool value) override;

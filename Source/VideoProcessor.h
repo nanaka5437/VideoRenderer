@@ -234,6 +234,8 @@ public:
 	virtual bool IsGeneratedPictureShown() { return false; }
 	// True while pictures are generated between the source ones, i.e. frame interpolation is enabled and nothing prevents it.
 	virtual bool IsFrameInterpolationActive() { return false; }
+	// Pictures per second before and after the frame interpolation. Returns false while it is not active.
+	virtual bool GetFrameInterpolationRates(double& source, double& output) { return false; }
 	virtual HRESULT Render(int field, const REFERENCE_TIME frameStartTime) = 0;
 	virtual HRESULT FillBlack() = 0;
 

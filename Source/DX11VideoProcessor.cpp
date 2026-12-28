@@ -2678,10 +2678,21 @@ const wchar_t* CDX11VideoProcessor::GetInterpolationBypass(const REFERENCE_TIME 
 		return L"refresh rate";
 	}
 	m_interpolationRatio = (float)m_interpolationSchedule.Num() / m_interpolationSchedule.Den();
+	m_interpolationSourceRate = (float)UNITS / rtPictureDur;
 	if (m_interpolator.Failed()) {
 		return L"error";
 	}
 	return nullptr;
+}
+
+bool CDX11VideoProcessor::GetFrameInterpolationRates(double& source, double& output)
+{
+	if (!IsFrameInterpolationActive()) {
+		return false;
+	}
+	source = m_interpolationSourceRate;
+	output = source * m_interpolationRatio;
+	return true;
 }
 
 // Looks for film in interlaced video. Returns true if this sample belongs to one.
