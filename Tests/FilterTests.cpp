@@ -169,6 +169,14 @@ TEST(Filter_FrameInterpolationSwitch)
 	CHECK(config->Flt_GetBool("frameInterpolationActive", &active) == S_OK);
 	CHECK(!active); // nothing is played
 	CHECK(config->Flt_SetBool("frameInterpolationActive", true) == E_INVALIDARG);
+	for (const char* field : { "frameInterpolationSourceRate", "frameInterpolationOutputRate" }) {
+		double rate = -1;
+		CHECK(config->Flt_GetDouble(field, &rate) == S_OK);
+		CHECK_EQ(rate, 0.0);
+		CHECK(config->Flt_GetDouble(field, nullptr) == E_POINTER);
+	}
+	double unknown = 0;
+	CHECK(config->Flt_GetDouble("frameInterpolation", &unknown) == E_INVALIDARG);
 
 	for (const bool value : { !initial, initial }) {
 		CHECK(config->Flt_SetBool("frameInterpolation", value) == S_OK);

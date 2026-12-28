@@ -95,6 +95,7 @@ private:
 	std::atomic<REFERENCE_TIME> m_rtSampleLead{0};
 	bool m_bSampleDeliveredEarly = false;
 	std::atomic<float> m_interpolationRatio{0};
+	std::atomic<float> m_interpolationSourceRate{0}; // pictures per second, of the film if the video contains one
 	bool m_bVPScalingAllowed = false; // by the settings. m_bVPScaling is off while pictures are interpolated.
 	int m_iVPScalingDelay = 0;        // number of samples until it changes
 	std::atomic<unsigned> m_interpolatedFrames{0};
@@ -392,6 +393,7 @@ public:
 	REFERENCE_TIME GetSampleLead() override { return m_rtSampleLead; }
 	bool IsGeneratedPictureShown() override { return m_bGeneratedPictureShown; }
 	bool IsFrameInterpolationActive() override { return m_bFrameInterpolation && !m_strInterpolationBypass.load(); }
+	bool GetFrameInterpolationRates(double& source, double& output) override;
 	HRESULT CopySample(IMediaSample* pSample);
 	const wchar_t* GetInterpolationBypass(const REFERENCE_TIME rtPictureDur, const bool bFilm);
 	bool DetectFilm(IMediaSample* pSample, const REFERENCE_TIME rtStart, const REFERENCE_TIME rtFrameDur, const REFERENCE_TIME rtFieldDur);
